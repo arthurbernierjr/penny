@@ -1,0 +1,97 @@
+# Read-only bridge. A trusted host app supplies the Stellar RPC adapter.
+# No endpoint is taken from a draft. The two providers must identify the
+# public network before Penny sends either public account identifier.
+grab {Networks,Contract} from '@stellar/stellar-sdk/base'
+grab {retrieve} from './inspect'
+grab {asset} from './classic'
+grab {authority,outstanding} from './audit'
+grab {xdr} from '@stellar/stellar-sdk/base'
+horizon = 'https://horizon.stellar.org'
+
+# Recover the built-in asset administrator from instance storage instead
+# of trusting a claimed administrator in a website or wallet export.
+readState = (coin,bindings,files,adapters,issued = no) ->
+  {issuer,distributor} = bindings
+  {request,rpc} = adapters
+  get = (path) ->
+    reply = waitForIt request(horizon + path,{signal:AbortSignal.timeout(8000),redirect:'error'})
+    unless reply.ok
+      panic make Error 'Incomplete Horizon evidence.'
+    {ledger:Number(reply.headers.get('latest-ledger')),data:waitForIt reply.json()}
+  [root,network] = waitForIt Promise.all [get('/'),rpc('getNetwork',{})]
+  unless root.data.network_passphrase is Networks.PUBLIC and network.passphrase is Networks.PUBLIC
+    panic make Error 'Wrong network.'
+  # A broken website must never hide a confirmed issue. Check it
+  # separately after recovering the exact transaction and ledger.
+  unless issued
+    host = 'https://' + coin.site
+    [toml,icon] = waitForIt Promise.all [
+      retrieve(request,host + '/.well-known/stellar.toml','text/plain',100000)
+      retrieve(request,host + '/penny/coin.png','image/png',2097152)
+    ]
+    unless toml.equals(Buffer.from(files['.well-known/stellar.toml'])) and icon.equals(files['penny/coin.png'])
+      panic make Error 'Hosted metadata or icon changed.'
+  token = asset coin.code,issuer
+  contract = token.contractId Networks.PUBLIC
+  key = (make Contract(contract)).getFootprint().toXDR('base64')
+  # History lacks a Latest-Ledger header. Bracket its read with
+  # Horizon checkpoints and reject a ledger close across the whole set.
+  historyPath = '/accounts/' + issuer + '/operations?order=asc&limit=200'
+  before = waitForIt get('/')
+  [a,b,history,supply,head,stats,storage] = waitForIt Promise.all [
+    get('/accounts/' + issuer)
+    get('/accounts/' + distributor)
+    get(historyPath)
+    get('/assets?asset_issuer=' + issuer + '&limit=2')
+    get('/ledgers?order=desc&limit=1')
+    if issued then null otherwise rpc('getFeeStats',{})
+    rpc('getLedgerEntries',{keys:[key]})
+  ]
+  # The final preflight cannot freeze the ledger. Other accounts can
+  # open trustlines before inclusion, even between the payment's review
+  # and its submission. Read at most five pages inside the same bracket.
+  # Keep the original endpoint and use only an advancing numeric cursor.
+  ops = history.data._embedded.records
+  planned = if coin.policy is 'limited-edition' then 2 otherwise 1
+  cursor = '0'
+  while issued and ops.length >= 200 and ops.length % 200 is 0
+    payment = ops.findIndex (op) -> op.type is 'payment'
+    if payment >= 0 and payment + planned <= ops.length
+      break
+    tokenId = ops.at(-1).paging_token
+    unless ops.length < 1000 and /^[1-9][0-9]{0,23}$/.test(tokenId) and BigInt(tokenId) > BigInt(cursor)
+      panic make Error 'Incomplete issuer history. Hold the opening.'
+    cursor = tokenId
+    page = waitForIt get(historyPath + '&cursor=' + cursor)
+    batch = page.data._embedded.records
+    if not batch.length
+      break
+    ops = ops.concat batch
+  after = waitForIt get('/')
+  ledger = head.data._embedded.records[0]
+  age = Date.now() - Date.parse(ledger.closed_at)
+  unless age >= -5000 and age <= 60000 and storage.latestLedger is ledger.sequence and before.data.history_latest_ledger is ledger.sequence and after.data.history_latest_ledger is ledger.sequence and [a,b,supply].every((reply) -> reply.ledger is ledger.sequence)
+    panic make Error 'Stale evidence.'
+  # Require a short, complete issuer history starting at creation. A
+  # zero balance alone could conceal a previous issue and redemption.
+  rows = supply.data._embedded.records
+  if issued
+    return {issuer:a.data,treasury:b.data,ledger,ops,rows,storage,key,contract,token}
+  # The oldest page has 200 slots. Reserve room for the payment and
+  # optional lock before a wallet sees anything, even on the final recheck.
+  unless ops.length + planned < 200 and ops[0]?.type is 'create_account' and ops[0].account is issuer and ops.slice(1).every((op) -> op.type in ['change_trust','set_options']) and rows.length is 1 and outstanding(rows[0],token,contract) is BigInt(0)
+    panic make Error 'Unexpected issuer history or supply.'
+  entry = storage.entries[0]
+  unless storage.entries.length is 1 and entry.key is key and entry.lastModifiedLedgerSeq <= ledger.sequence
+    panic make Error 'Wrong contract.'
+  admin = authority xdr.LedgerEntryData.fromXDR(entry.xdr,'base64').contractData,contract
+  {issuer:a.data,treasury:b.data,ledger:ledger,stats:stats,admin:admin,contract:contract}
+
+# Never echo a provider exception, response body, token or request URL.
+publicState = (coin,bindings,files,adapters) ->
+  attempt
+    return waitForIt readState(coin,bindings,files,adapters)
+  onFail error
+    panic make Error 'Public evidence failed. Check both networks, ledger freshness, issuer history, supply, contract and hosted files.'
+
+share {publicState,readState}

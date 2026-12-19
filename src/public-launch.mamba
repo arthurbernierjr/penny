@@ -1,0 +1,113 @@
+# One project, one treasury payment. The wallet and transport belong to
+# the caller. No stored approval, CLI default or review can start payment.
+{version} = require '../package.json'
+grab {existsSync,readdirSync} from 'node:fs'
+grab {join} from 'node:path'
+grab {fields} from './plan'
+grab {checksum,read,record,journalRoot} from './journal'
+grab {prepare} from './public-review'
+grab {construct} from './public-wire'
+grab {checkEnvelope,proveOpening} from './public-proof'
+grab {openingSite,published} from './public-site'
+
+# Re-read after each human decision. A reviewed fee is a ceiling. It
+# must still match the quote, not simply fit the budget.
+refresh = (folder,first,adapters) ->
+  {terms,expires} = first.review
+  next = waitForIt prepare(folder,terms,adapters,expires)
+  unless Date.now() < expires * 1000 and next.ledger >= first.ledger and checksum(first.review) is checksum(next.review)
+    panic make Error 'Launch evidence changed or expired. Hold this issue.'
+
+# In the event of a crash, a durable hash exists before any transaction
+# reaches the wallet. Only the winner of the exclusive request slot may
+# ask for a signature. Submission gets a separate default-deny decision.
+launchPublic = (folder,bindings,adapters) ->
+  fields bindings,['network','domain','issuer','distributor','revision','maxFeeXlm','maxLockedXlm']
+  terms = Object.freeze structuredClone(bindings)
+  root = journalRoot folder,'mainnet'
+  if readdirSync(root).length
+    panic make Error 'Existing launch. Recover the original hash. Do not sign again.'
+  expires = Math.floor(Date.now() / 1000) + 180
+  first = waitForIt prepare(folder,terms,adapters,expires)
+  {intent,review} = first
+  {digest,project} = review
+  unless (waitForIt adapters.approve(structuredClone(review))) is digest
+    return {status:'cancelled'}
+  waitForIt refresh(folder,first,adapters)
+  entry = {intent,terms,digest,project,before:first.ledger,version:version}
+  record root,'issue',entry
+  attempt
+    encoded = waitForIt adapters.sign(construct(intent),structuredClone(review))
+    unless checkEnvelope(entry,encoded)
+      return {status:'held',digest:digest}
+    unless (waitForIt adapters.authorize(structuredClone(review))) is digest
+      return {status:'held',digest:digest}
+    waitForIt refresh(folder,first,adapters)
+    record root,'dispatch',{digest:digest}
+    waitForIt adapters.submit(encoded)
+  onFail error
+    return {status:'held',digest:digest}
+  recoverPublic folder,adapters
+
+# Racing recovery terminals may both verify the same facts. Store one
+# immutable receipt. Never replace it with a later supply snapshot.
+recoverPublic = (folder,adapters) ->
+  root = journalRoot folder,'mainnet'
+  entry = read root,'issue'
+  {digest,terms} = entry
+  if existsSync(join(root,'opening'))
+    proof = read root,'opening'
+  otherwise
+    attempt
+      proof = waitForIt proveOpening(entry,adapters)
+    onFail error
+      return {status:'held',digest:digest}
+    record root,'opening',proof
+  unless proof.transaction is digest and proof.revision is terms.revision
+    panic make Error 'Mismatched public receipt. Preserve the journal.'
+  bundle = openingSite folder,terms,proof
+  unless waitForIt published(bundle,adapters.request)
+    return {status:'repair-site',proof:proof,bundle:bundle}
+  release = receipt entry,proof
+  if existsSync(join(root,'release'))
+    unless checksum(read(root,'release')) is checksum(release)
+      panic make Error 'Conflicting release record.'
+  otherwise
+    record root,'release',release
+  {status:'verified',release:release}
+
+# A series slot is editorial. Populate it only from a local verified
+# receipt, never from a testnet hash, a website URL or a caller's flags.
+# This is a historical count. Later outages do not erase a launch.
+receipt = (entry,proof) ->
+  origin = 'https://' + proof.domain
+  Object.assign {},proof,{site:origin,metadata:origin + '/.well-known/stellar.toml',allocation:entry.project.allocation,name:entry.project.name}
+
+releaseRegister = (projects) ->
+  episodes = make Map()
+  codes = make Set()
+  sites = make Set()
+  hashes = make Set()
+  forEvery item in projects
+    {episode,folder} = item
+    unless Number.isInteger(episode) and episode >= 1 and episode <= 104
+      panic make RangeError 'Choose an episode from 1 to 104.'
+    continue unless existsSync(join(folder,'.penny','mainnet','release'))
+    root = journalRoot folder,'mainnet'
+    entry = read root,'issue'
+    proof = read root,'opening'
+    release = read root,'release'
+    unless proof.network is 'mainnet' and entry.digest is proof.transaction and proof.revision is entry.terms.revision and checksum(release) is checksum(receipt(entry,proof))
+      panic make Error 'Release does not match its opening.'
+    {code,site,transaction} = release
+    row = {episode,release}
+    continue if checksum(episodes.get(episode) or null) is checksum(row)
+    if episodes.has(episode) or codes.has(code.toUpperCase()) or sites.has(site) or hashes.has(transaction)
+      panic make Error 'Conflicting episode, code, website or issue.'
+    episodes.set episode,row
+    codes.add code.toUpperCase()
+    sites.add site
+    hashes.add transaction
+  Array.from(episodes.values()).sort((a,b) -> a.episode - b.episode)
+
+share {launchPublic,recoverPublic,releaseRegister}

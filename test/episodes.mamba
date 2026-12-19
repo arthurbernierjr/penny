@@ -1,0 +1,163 @@
+# The editorial register is never opened here. Every apparent public
+# transaction goes to the in-memory simulator, with disposable keys and
+# distinct temporary folders. This suite needs no domain or RPC service.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {readFileSync,writeFileSync,mkdtempSync,existsSync,mkdirSync,readdirSync,rmSync} from 'node:fs'
+grab {tmpdir} from 'node:os'
+grab {join} from 'node:path'
+grab {PassThrough} from 'node:stream'
+grab {TransactionBuilder,Networks} from '@stellar/stellar-sdk/base'
+grab {parse} from 'smol-toml'
+grab {stellar,readProject,qualification,releaseRegister} from '..'
+grab {run} from '../dist/cli'
+grab {storyText} from '../dist/site'
+grab {scenario} from './support/launch.mamba'
+grab {episodes} from '../scripts/episodes.mamba'
+
+# Keep expected titles, amounts and policies outside the projects under
+# test. Reading them back from the same draft would hide misfiled coins.
+expected = [
+  ['LOCAL','Works on My Machine','127',yes]
+  ['TABS','One More Tab','84',no]
+  ['SEMI','The Missing Semicolon','1',yes]
+  ['SYNC','Meeting That Could’ve Been a Commit','270',yes]
+  ['AUNTIE','Auntie’s Wi-Fi','12',no]
+  ['CORD','The Good Charger','12',yes]
+  ['RTFM','I Read the Docs','3',no]
+  ['FRIDAY','Friday at 4:59','459',yes]
+  ['PLATE','The Last Plate','1',yes]
+]
+client = stellar {network:'testnet'}
+project = (dir) -> readProject(readFileSync(join(dir,'penny.mamba'),'utf8'))
+invoke = (args,answers = []) ->
+  io = {stdin:make PassThrough(),stdout:make PassThrough(),stderr:make PassThrough(),env:{}}
+  io.stdin.end answers.join('\n') + '\n'
+  status = waitForIt run(args,io)
+  {status:status,text:io.stdout.read()?.toString(),error:io.stderr.read()?.toString()}
+
+# Prove the guided path can regenerate each project's exact public file,
+# then inspect the result of cancelling, identity conflicts and a reused
+# directory. Dummy state deliberately lives beside each previous draft.
+test '002–010 · start the next recipe without carrying any approvals or identity', (t) ->
+  root = mkdtempSync join(tmpdir(),'penny-next-')
+  t.after -> rmSync root,{force:yes,recursive:yes}
+  prior = join root,'spud'
+  mkdirSync prior
+  writeFileSync join(prior,'penny.mamba'),readFileSync('examples/spud/penny.mamba')
+  assert.equal (waitForIt invoke(['next',prior])).status,2
+  assert.equal (waitForIt invoke(['next',prior,prior])).status,1
+  assert.equal (waitForIt invoke(['next',prior,join(prior,'nested')])).status,1
+  target = join root,'cancel'
+  next = -> invoke(['next',prior,target],['Other','TEST','','','','','','','1'])
+  assert.equal (waitForIt invoke(['next',prior,target],['/cancel'])).status,130
+  collision = ['Emotional Support Potatoes','New name','spud','CUP','','','','','','SPUD.example','cup.example','3']
+  denied = waitForIt invoke(['next',prior,target],collision)
+  assert.equal denied.status,130
+  assert.match denied.text,/different token name/
+  assert.match denied.text,/different asset code/
+  assert.match denied.text,/different website domain/
+  assert.equal existsSync(target),no
+  assert.equal (waitForIt next()).status,0
+  child = project target
+  assert.equal child.issue,'104'
+  assert.equal child.policy,'undecided'
+  assert.deepEqual [child.allocation,child.site,child.image,child.story],['','','','']
+  forEvery slug in episodes
+    mkdirSync join(prior,'.penny')
+    writeFileSync join(prior,'.penny','approval'),'NEVER COPY'
+    writeFileSync join(prior,'story.md'),'NEVER COPY'
+    dir = join root,slug
+    c = project('examples/' + slug)
+    policy = if c.policy is 'limited-edition' then '2' otherwise '3'
+    result = waitForIt invoke(['next',prior,dir],[c.name,c.code,c.issue,policy,c.allocation,c.image,c.story,c.site,'1'])
+    assert.equal result.status,0,result.error
+    assert.deepEqual readdirSync(dir),['penny.mamba']
+    assert.deepEqual project(dir),c
+    prior = dir
+
+test 'A play chapter rejects unrecognized styles and incomplete choices', ->
+  parseStory = (choice) -> storyText(Buffer.from('# Test\n\nIntro\n\n' + choice),{name:'Test'})
+  assert.throws (-> parseStory(':::play unknown')),/supported play style/
+  assert.throws (-> parseStory(':::play tabs\n\n### A\nOK\n\n### B')),/single line/
+  assert.throws (-> parseStory(':::play tabs\n\n### A\nOK\n\n### B\nOK\nExtra')),/single line/
+
+# One independent acceptance result per episode. Compare CLI, SDK and
+# Stellar decoder, then use separate fictional issuer and treasury keys.
+forEvery slug,i in episodes
+  do (slug,i) ->
+    [code,title,amount,lock] = expected[i]
+    test String(i + 2).padStart(3,'0') + ' · ' + title + ' · from unsigned draft to simulated receipt', (t) ->
+      folder = 'examples/' + slug
+      c = project folder
+      assert.deepEqual [c.code,c.name,c.issue,c.policy is 'limited-edition'],[code,title,amount,lock]
+      assert.equal c.site,slug + '.example'
+      assert.equal qualification(folder).authorized,no
+      assert.equal client.sampleWallets(c,yes).trustline.state,'enough'
+      assert.equal client.sampleWallets(c,no).trustline.state,'missing'
+      preview = waitForIt invoke(['review',folder,'--json'])
+      assert.deepEqual JSON.parse(preview.text),client.preview(c)
+      {pair,snapshot,gift} = client.exampleRelease c
+      replay = waitForIt invoke(['consequences',folder,'--sample','--json'])
+      report = JSON.parse replay.text
+      assert.deepEqual client.reviewRelease(report,c,pair,snapshot,gift),report
+      assert.equal report.cap,'unverified'
+      assert.equal report.later.remaining,String(Number(amount) - 1)
+      issue = report.transactions.find((tx) -> tx.phase is 'issue')
+      tx = TransactionBuilder.fromXDR issue.xdr,Networks.TESTNET
+      assert.equal tx.operations[0].asset.getCode(),code
+      assert.equal tx.operations[0].amount,amount + '.0000000'
+      assert.equal tx.signatures.length,0
+      assert.equal tx.timeBounds.maxTime,'1'
+      assert.equal tx.operations.length,(if lock then 2 otherwise 1)
+      s = scenario t,c.policy,code,folder
+      interrupted = waitForIt s.launch()
+      assert.equal interrupted.status,'held'
+      outage = waitForIt s.recover()
+      assert.equal outage.status,'repair-site'
+      assert.equal outage.proof.locked,lock
+      assert.equal outage.proof.issue,amount
+      assert.equal s.line.balance,amount + '.0000000'
+      files = outage.bundle.files
+      assert.ok files['index.html'].includes(title)
+      assert.ok files['index.html'].includes('class="play"')
+      [entry] = parse(files['.well-known/stellar.toml']).CURRENCIES
+      assert.deepEqual [entry.code,entry.issuer],[code,s.terms.issuer]
+      s.host = files
+      final = waitForIt s.recover()
+      assert.equal final.status,'verified'
+      assert.equal final.release.transaction,s.tx.hash
+      assert.deepEqual (waitForIt s.recover()),final
+      assert.equal s.signed,1
+      assert.equal s.sent,1
+      row = {episode:i + 2,folder:s.folder}
+      assert.equal releaseRegister([row,row]).length,1
+      assert.equal releaseRegister([{episode:i + 2,folder:folder}]).length,0
+
+# Read each receipt through the SDK's public Transaction API, independent
+# of Penny's typed V1 reader. Vary both cursors, the fee and the consent
+# requirement, then change a reviewed digest to check report isolation.
+test '001–010 · every expired receipt agrees with the SDK and rejects a stale digest', ->
+  lineup = ['spud'].concat episodes
+  assert.equal lineup.length,10
+  forEvery slug,index in lineup
+    draft = project join('examples',slug)
+    {pair,snapshot,gift} = client.exampleRelease draft
+    snapshot.issuer.sequence = String(400 + index)
+    snapshot.distributor.sequence = String(800 + index)
+    snapshot.stats.inclusionFee.p90 = String(150 + index)
+    snapshot.issuer.flags.auth_required = index % 2 is 1
+    receipt = client.previewRelease draft,pair,snapshot,gift
+    assert.equal receipt.transactions.length,4 + index % 2
+    forEvery step in receipt.transactions
+      tx = TransactionBuilder.fromXDR step.xdr,Networks.TESTNET
+      assert.deepEqual tx.signatures,[]
+      assert.deepEqual tx.timeBounds,{minTime:'0',maxTime:'1'}
+      assert.deepEqual [step.source,step.sequence,step.feeStroops,step.bounds],[tx.source,tx.sequence,tx.fee,tx.timeBounds]
+      assert.deepEqual step.operations.map((op) -> op.type),tx.operations.map((op) -> op.type)
+      assert.equal step.digest,Buffer.from(tx.hash()).toString('hex')
+    verify = -> client.reviewRelease(receipt,draft,pair,snapshot,gift)
+    checked = verify()
+    receipt.transactions.at(-1).digest = receipt.transactions[0].digest
+    assert.throws verify,/Reject/
+    assert.deepEqual client.previewRelease(draft,pair,snapshot,gift),checked

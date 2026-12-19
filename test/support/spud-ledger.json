@@ -1,0 +1,78 @@
+{
+  "issue": {
+    "successful": true,
+    "hash": "e92510075ab29a184d0972048084cdfa85527d40b2e89345d4d098b10f44ce34",
+    "ledger": 6323840,
+    "envelope_xdr": "AAAAAgAAAACBaWUesjYVOfpqhql6OBO8sYhLPgr7gWKj6gHNwV+zrwAAAMgAYH5mAAAAAgAAAAEAAAAAAAAAAAAAAABrJduOAAAAAAAAAAIAAAAAAAAAAQAAAADNsKB4+RXxWHgLFRvYdQ3Yh5smWxMUhZA2tDmx0ff/VgAAAAFTUFVEAAAAAIFpZR6yNhU5+mqGqXo4E7yxiEs+CvuBYqPqAc3BX7OvAAAAAD39JAAAAAAAAAAABQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAAAAAAAAAAAAAAAAAcFfs68AAABAw4FSjjmVFYIDqGZ2wFKMzaDqBhmN2PnZZwr8wiqWCmAT/LQrVRZ6ipntVSAZFfX33N0j4AaNhYbOlbGHfS13DQ=="
+  },
+  "gift": {
+    "successful": true,
+    "hash": "23196cb103a801ae96754d2d4252f032665061891c6ebe2e879c608b25296d63",
+    "ledger": 6323875,
+    "envelope_xdr": "AAAAAgAAAADNsKB4+RXxWHgLFRvYdQ3Yh5smWxMUhZA2tDmx0ff/VgAAAGQAYH5gAAAABAAAAAEAAAAAAAAAAAAAAABrJdw8AAAAAAAAAAEAAAABAAAAAM2woHj5FfFYeAsVG9h1DdiHmyZbExSFkDa0ObHR9/9WAAAAAQAAAAB4XAsVH+CAvxAIC7+mhOuXrRR9eGDouhUd2v+tFxiiHgAAAAFTUFVEAAAAAIFpZR6yNhU5+mqGqXo4E7yxiEs+CvuBYqPqAc3BX7OvAAAAAACYloAAAAAAAAAAAdH3/1YAAABAp7TzUBU1EMhuztmhdNp1m49E1Ydhh7A96v/lM3jEeT7yLKiHdpnb7g+LTAYmRTlayIQQYYk+4vNZYFeqJyIiCw=="
+  },
+  "asset": {
+    "_links": {
+      "toml": {
+        "href": "https://spud.mastersinhustle.com/.well-known/stellar.toml"
+      }
+    },
+    "asset_type": "credit_alphanum4",
+    "asset_code": "SPUD",
+    "asset_issuer": "GCAWSZI6WI3BKOP2NKDKS6RYCO6LDCCLHYFPXALCUPVADTOBL6Z26LDT",
+    "paging_token": "SPUD_GCAWSZI6WI3BKOP2NKDKS6RYCO6LDCCLHYFPXALCUPVADTOBL6Z26LDT_credit_alphanum4",
+    "contract_id": "CBUGSBVYAXT73LKSYXBNJ2G45M2IY2WHK5QFIGEEQH7YA3WUWSDEMYX5",
+    "num_claimable_balances": 0,
+    "num_liquidity_pools": 0,
+    "num_contracts": 0,
+    "accounts": {
+      "authorized": 2,
+      "authorized_to_maintain_liabilities": 0,
+      "unauthorized": 0
+    },
+    "claimable_balances_amount": "0.0000000",
+    "liquidity_pools_amount": "0.0000000",
+    "contracts_amount": "0.0000000",
+    "balances": {
+      "authorized": "104.0000000",
+      "authorized_to_maintain_liabilities": "0.0000000",
+      "unauthorized": "0.0000000"
+    },
+    "flags": {
+      "auth_required": false,
+      "auth_revocable": false,
+      "auth_immutable": false,
+      "auth_clawback_enabled": false
+    }
+  },
+  "snapshot": {
+    "entries": [
+      {
+        "key": "AAAAAAAAAACBaWUesjYVOfpqhql6OBO8sYhLPgr7gWKj6gHNwV+zrw==",
+        "xdr": "AAAAAAAAAACBaWUesjYVOfpqhql6OBO8sYhLPgr7gWKj6gHNwV+zrwAAAAABMSvUAGB+ZgAAAAIAAAAAAAAAAAAAAAAAAAAYc3B1ZC5tYXN0ZXJzaW5odXN0bGUuY29tAAEBAQAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAADAAAAAABgfoAAAAAAayXaZw==",
+        "lastModifiedLedgerSeq": 6323840,
+        "extXdr": "AAAAAA=="
+      },
+      {
+        "key": "AAAABgAAAAFoaQa4Bef9rVLFwtTo3Os0jGrHV2BUGISB/4Bu1LSGRgAAABQAAAAB",
+        "xdr": "AAAABgAAAAAAAAABaGkGuAXn/a1SxcLU6NzrNIxqx1dgVBiEgf+AbtS0hkYAAAAUAAAAAQAAABMAAAABAAAAAQAAAAMAAAAPAAAACE1FVEFEQVRBAAAAEQAAAAEAAAADAAAADwAAAAdkZWNpbWFsAAAAAAMAAAAHAAAADwAAAARuYW1lAAAADgAAAD1TUFVEOkdDQVdTWkk2V0kzQktPUDJOS0RLUzZSWUNPNkxEQ0NMSFlGUFhBTENVUFZBRFRPQkw2WjI2TERUAAAAAAAADwAAAAZzeW1ib2wAAAAAAA4AAAAEU1BVRAAAABAAAAABAAAAAQAAAA8AAAAFQWRtaW4AAAAAAAASAAAAAAAAAACBaWUesjYVOfpqhql6OBO8sYhLPgr7gWKj6gHNwV+zrwAAABAAAAABAAAAAQAAAA8AAAAJQXNzZXRJbmZvAAAAAAAAEAAAAAEAAAACAAAADwAAAAlBbHBoYU51bTQAAAAAAAARAAAAAQAAAAIAAAAPAAAACmFzc2V0X2NvZGUAAAAAAA4AAAAEU1BVRAAAAA8AAAAGaXNzdWVyAAAAAAANAAAAIIFpZR6yNhU5+mqGqXo4E7yxiEs+CvuBYqPqAc3BX7Ov",
+        "lastModifiedLedgerSeq": 6323815,
+        "liveUntilLedgerSeq": 6444774,
+        "extXdr": "AAAAAA=="
+      },
+      {
+        "key": "AAAAAQAAAADNsKB4+RXxWHgLFRvYdQ3Yh5smWxMUhZA2tDmx0ff/VgAAAAFTUFVEAAAAAIFpZR6yNhU5+mqGqXo4E7yxiEs+CvuBYqPqAc3BX7Ov",
+        "xdr": "AAAAAQAAAADNsKB4+RXxWHgLFRvYdQ3Yh5smWxMUhZA2tDmx0ff/VgAAAAFTUFVEAAAAAIFpZR6yNhU5+mqGqXo4E7yxiEs+CvuBYqPqAc3BX7OvAAAAAD1kjYAAAAAAPf0kAAAAAAEAAAAA",
+        "lastModifiedLedgerSeq": 6323875,
+        "extXdr": "AAAAAA=="
+      },
+      {
+        "key": "AAAAAQAAAAB4XAsVH+CAvxAIC7+mhOuXrRR9eGDouhUd2v+tFxiiHgAAAAFTUFVEAAAAAIFpZR6yNhU5+mqGqXo4E7yxiEs+CvuBYqPqAc3BX7Ov",
+        "xdr": "AAAAAQAAAAB4XAsVH+CAvxAIC7+mhOuXrRR9eGDouhUd2v+tFxiiHgAAAAFTUFVEAAAAAIFpZR6yNhU5+mqGqXo4E7yxiEs+CvuBYqPqAc3BX7OvAAAAAACYloAAAAAAAJiWgAAAAAEAAAAA",
+        "lastModifiedLedgerSeq": 6323875,
+        "extXdr": "AAAAAA=="
+      }
+    ],
+    "latestLedger": 6323877
+  }
+}

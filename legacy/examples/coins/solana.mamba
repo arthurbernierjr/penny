@@ -1,0 +1,67 @@
+# 104 Stupid Coins, episodes 1–52. Each row specifies a fictional coin,
+# a claim in display units and an independently written observation in raw
+# units. For each, predict the supply result and the remaining mint power.
+# Keep the expected outcomes explicit so these also serve as regression cases.
+grab {spl} from './fixtures'
+
+share [
+  # 01–13 · The two-potato puzzle, then the fine print on a pantry shelf.
+  spl 'Emotional Support Potato A','104',2,'10400',null,'match','closed',{network:'solana-devnet',asset:'demo:emotional-support-potato-a',decimals:2}
+  spl 'Emotional Support Potato B','104',2,'100000000',null,'mismatch','closed',{network:'solana-devnet',asset:'demo:emotional-support-potato-b',decimals:2}
+  spl 'The 105th Potato','104',2,'10400','demo:chef','match','retained',{network:'solana-devnet',asset:'demo:the-105th-potato',decimals:2}
+  spl 'Pocket Pickle','0.01',2,'1',null,'match','closed'
+  spl 'Half a Sandwich','0.5',2,'5','demo:chef','mismatch','retained'
+  spl 'One Whole Waffle','1',0,'1',undefined,'match','unknown'
+  spl 'The Missing Donut','1',0,'0',null,'mismatch','closed'
+  spl 'The Empty Jar','0.00',2,'0','demo:chef','match','retained'
+  spl 'Nine Lives of Sour Cream','9',3,'9000',null,'match','closed'
+  spl 'Shrimp Cocktail for Ten','10',1,'101',undefined,'mismatch','unknown'
+  spl 'Bread Crumb Reserve','0.000000001',9,'1',null,'match','closed'
+  spl 'A Grain of Salt','0.000000002',9,'1','demo:chef','mismatch','retained'
+  spl 'Last Drop of Hot Sauce','0.10',2,'10',null,'match','closed'
+
+  # 14–26 · Price tags are a distraction. Count the units in the mint.
+  spl 'Two Left Shoes','2.0',1,'20',null,'match','closed'
+  spl 'Triple Espresso','3.03',2,'303','demo:chef','match','retained'
+  spl 'Roommate Rent','999.99',2,'100000',null,'mismatch','closed'
+  spl 'The Tip Jar','0.04',2,'40',undefined,'mismatch','unknown'
+  spl 'Coupon Confetti','50',2,'500','demo:chef','mismatch','retained'
+  spl 'A Dozen Plus One','12',0,'13',null,'mismatch','closed'
+  spl 'Laundromat Quarter','0.25',6,'250000','demo:chef','match','retained'
+  spl 'Stadium Nachos','12.5',6,'12500000',undefined,'match','unknown'
+  spl 'Half-Time Orange','0.50',3,'50',null,'mismatch','closed'
+  spl 'Overdraft Opossum','0',0,'1','demo:chef','mismatch','retained'
+  spl 'Greedy Parking Meter','1.25',2,'124',undefined,'mismatch','unknown'
+  spl 'A Penny for Your Thoughts','0.01',6,'10000',null,'match','closed'
+  spl 'Dinner for One','1.010',3,'1010','demo:chef','match','retained'
+
+  # 27–39 · Look for numbers that break ordinary floating-point arithmetic.
+  spl 'Safe Integer Farewell','9007199254740991',0,'9007199254740991',null,'match','closed'
+  spl 'The Invisible Plus One','9007199254740992',0,'9007199254740993',null,'mismatch','closed'
+  spl 'Moon Cheese','9007199254740993',0,'9007199254740993','demo:chef','match','retained'
+  spl 'Museum of Large Pennies','90071992547409.93',2,'9007199254740992',undefined,'mismatch','unknown'
+  spl 'Sixty Four Bit Buffalo','18446744073709551615',0,'18446744073709551615',null,'match','closed'
+  spl 'Buffalo at the Fence','18446744073.709551615',9,'18446744073709551614',null,'mismatch','closed'
+  spl 'Overstuffed Suitcase','42',0,'18446744073709551616','demo:chef','unknown','retained'
+  spl 'One Billion Balloons','1000000000',9,'1000000000000000000',undefined,'match','unknown'
+  spl 'Half a Billion Bees','500000000',9,'500000000000000001',null,'mismatch','closed'
+  spl 'Quantum Quail','0.000000000000000001',18,'1','demo:chef','match','retained'
+  spl 'The Accidental Trillion','1000000',6,'1000000000000000000',undefined,'mismatch','unknown'
+  spl 'A Dot in the Ocean','0.00000101',8,'101',null,'match','closed'
+  spl 'Forever Empty','0',255,'0',null,'match','closed'
+
+  # 40–52 · When a field disappears, resist the urge to supply a default.
+  spl 'The Silent Mint','7',0,'7',undefined,'match','unknown',{mintAuthority:undefined}
+  spl 'The Plastic Badge','8',0,'8',undefined,'match','unknown',{mintAuthority:'none'}
+  spl 'Program from Another Planet','2',0,'2',null,'match','unknown',{program:'other'}
+  spl 'The Borrowed Ticker','104',2,'10400',null,'unknown','unknown',{asset:'demo:copy'}
+  spl 'Parallel Universe','5',1,'50',undefined,'unknown','unknown',{network:'base-sepolia'}
+  spl 'No Decimal Point in Sight','1',1,'10',null,'unknown','closed',{decimals:null}
+  spl 'Shrinking Soda','100',2,'10000',null,'mismatch','closed',{decimals:3}
+  spl 'One Thousand Mini Mints','1',3,'1000','demo:chef','mismatch','retained',{decimals:0}
+  spl 'Scientific Notation Nation','1000',0,'1e3',undefined,'unknown','unknown'
+  spl 'Comma Chameleon','1000',0,'1,000',null,'unknown','closed'
+  spl 'A Negative Noodle','42',0,'-42','demo:chef','unknown','retained'
+  spl 'Leading Zero Hero','3',0,'03',null,'unknown','closed'
+  spl 'Vanishing Balance','21',2,null,undefined,'unknown','unknown'
+]

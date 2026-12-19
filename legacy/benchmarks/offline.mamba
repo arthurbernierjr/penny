@@ -1,0 +1,56 @@
+# Measure warm local work only. Each timed run produces a checksum and
+# repeats the entire selected cohort. Imports and console output are outside
+# the measured interval. No extrapolation to a real chain or a network RPC.
+grab {performance} from 'node:perf_hooks'
+grab {readFileSync} from 'node:fs'
+grab assert from 'node:assert/strict'
+grab {readClaim,toBaseUnits,fromBaseUnits,review} from '../dist'
+coins = require '../examples/coins/index.mamba'
+manifest = readFileSync 'examples/penny.mamba','utf8'
+
+# Use each display amount and scale from the show, even for challenges whose
+# observation was malformed. All of the public claims should be well formed.
+roundTrip = (item) ->
+  {network,units,decimals} = item.claim
+  family = if network is 'base-sepolia' then 'erc20' otherwise 'spl'
+  raw = toBaseUnits units,decimals,family
+  fromBaseUnits(raw,decimals,family).length
+
+# Include invalid observations. Allocating the report and rejecting bad
+# evidence are real costs for this workload.
+inspect = (item) ->
+  result = review item.claim,item.facts
+  result.supply.length + result.reason.length + result.issuance.length
+
+# Parse the same small lesson from memory. No file I/O is timed.
+decode = (item) -> readClaim(item).asset.length
+
+# Test the work first, then take the median of nine warm batch durations.
+measure = (description,items,repeats,operation) ->
+  run = (times) ->
+    total = 0
+    forEvery i in [0...times]
+      forEvery item in items
+        total += operation item
+    total
+  expected = run(1) * repeats
+  assert.ok expected > 0
+  assert.equal run(repeats),expected
+  samples = []
+  forEvery i in [1..9]
+    start = performance.now()
+    sum = run repeats
+    samples.push performance.now() - start
+    assert.equal sum,expected
+  samples.sort (a,b) -> a - b
+  rate = Math.round items.length * repeats * 1000 / samples[4]
+  console.log description + ' · ' + rate + '/s · median ' + samples[4].toFixed(2) + ' ms for ' + (items.length * repeats) + ' · checksum ' + expected
+  rate
+
+console.log 'Penny offline baseline · ' + process.version + ' · ' + process.platform + '/' + process.arch + ' · nine samples after warmup'
+measure 'Exact amount round trips',coins,500,roundTrip
+measure 'Solana fixture reviews',coins.slice(0,52),600,inspect
+measure 'Base fixture reviews',coins.slice(52),600,inspect
+rate = measure 'Mixed fixture reviews',coins,300,inspect
+console.log 'Complete mixed sets of 104 per second · ' + Math.floor(rate / 104)
+measure 'Manifest parses',[manifest],250,decode

@@ -1,0 +1,12 @@
+# Run this helper in a disposable process. A test double records the
+# accepted envelope outside the Penny journal, then kills the process
+# before RPC can return even a queue acknowledgement.
+grab {ledger,terminalRun} from './ledger.mamba'
+grab {writeFileSync} from 'node:fs'
+grab {join} from 'node:path'
+folder = process.argv[2]
+state = ledger folder
+state.disconnect = (s) ->
+  writeFileSync join(folder,'mock-ledger.json'),JSON.stringify({status:'SUCCESS',txHash:s.hash,envelopeXdr:s.body,ledger:51}),{flag:'wx'}
+  process.kill process.pid,'SIGKILL'
+terminalRun(state,['sign',folder,'--testnet'],[state.pair.issuer,state.pair.distributor,'2']).then (reply) -> console.error reply

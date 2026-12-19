@@ -1,0 +1,294 @@
+# SPUD · acceptance at the wallet and network boundaries. Real Ed25519
+# signatures and Stellar transaction bytes, disposable accounts, no funds.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {mkdtempSync,rmSync,readFileSync,writeFileSync,symlinkSync,mkdirSync,statSync,unlinkSync} from 'node:fs'
+grab {tmpdir} from 'node:os'
+grab {join} from 'node:path'
+grab {spawnSync} from 'node:child_process'
+grab {Networks,TransactionBuilder,Operation} from '@stellar/stellar-sdk/base'
+grab {stellar} from '..'
+grab {history,record,checksum} from '../dist/journal'
+grab {verifySigned} from '../dist/settlement'
+grab {ledger,terminalRun} from './support/ledger.mamba'
+client = stellar {network:'testnet'}
+
+# Clean up only the isolated copies made by this suite.
+folder = (t) ->
+  path = mkdtempSync join(tmpdir(),'penny-recover-')
+  t.after -> rmSync path,{recursive:yes,force:yes}
+  path
+launch = (s) -> client.signNext s.folder,s.pair,s.adapter,s.request
+
+# A clean launch closes the issue slot. Reopening it needs no current
+# draft and no wallet. Disk holds public evidence only.
+test '001 · sign and submit one 104 SPUD issue and lock, then read the durable receipt', (t) ->
+  s = ledger folder(t)
+  t.mock.method globalThis,'fetch',s.request
+  receipt = waitForIt client.signNext(s.folder,s.pair,s.adapter)
+  assert.equal receipt.status,'confirmed',JSON.stringify(receipt)
+  assert.equal receipt.digest,s.hash
+  assert.equal s.persisted.digest,s.hash
+  assert.equal s.persisted.operations[0].amount,'104.0000000'
+  assert.equal s.persisted.operations[1].masterWeight,0
+  assert.equal s.persisted.operations[0].destination,s.pair.distributor
+  assert.equal s.persisted.feeStroops,'200'
+  assert.equal s.lookup,s.hash
+  assert.equal receipt.ledger,51
+  file = join history(s.folder).root,'1.request'
+  assert.equal statSync(file).mode % 512,384
+  stored = readFileSync file,'utf8'
+  assert.ok not stored.includes(s.body)
+  assert.ok not stored.includes(s.issuer.secret())
+  unlinkSync join(s.folder,'penny.mamba')
+  assert.deepEqual (waitForIt client.recover(s.folder)),receipt
+  assert.deepEqual (waitForIt launch(s)),receipt
+  assert.equal s.sends,1
+  assert.equal s.signs,1
+
+# Cross the process boundary for real. No in-memory variables, wallet
+# or pending promises from the original process survive the hard kill.
+test '001 · SIGKILL during submission, recover by hash in a different CLI process', (t) ->
+  root = folder t
+  child = spawnSync process.execPath,['-r','mambascript/register','test/support/crash.mamba',root],{timeout:9000,encoding:'utf8'}
+  assert.equal child.signal,'SIGKILL',child.stderr
+  saved = history(root).last
+  assert.equal saved.phase,'issue'
+  assert.ok history(root).dispatch
+  assert.equal history(root).result,null
+  next = spawnSync process.execPath,['-r','mambascript/register','-r','./test/support/lookup.mamba','dist/cli.js','recover',root],{timeout:9000,encoding:'utf8'}
+  assert.equal next.status,0,next.stderr + next.stdout
+  assert.ok next.stdout.includes(saved.digest)
+  assert.equal history(root).result.status,'confirmed'
+  again = spawnSync process.execPath,['dist/cli.js','sign',root,'--testnet'],{timeout:5000,encoding:'utf8'}
+  assert.equal again.status,0
+  assert.ok again.stdout.includes(saved.digest)
+
+# Hold even if the RPC node cannot see the hash, a ledger has closed,
+# the network changes or a response names an unrelated transaction.
+test '001 · an interrupted send is never retried, even on a stale or inconsistent RPC response', (t) ->
+  s = ledger folder(t)
+  s.disconnect = -> panic make Error 'never echo transport detail'
+  result = waitForIt launch(s)
+  assert.equal result.reason,'interrupted'
+  assert.equal result.digest,s.hash
+  s.status = 'NOT_FOUND'
+  assert.equal (waitForIt launch(s)).reason,'not-found'
+  s.network = Networks.PUBLIC
+  assert.equal (waitForIt launch(s)).reason,'network'
+  s.network = Networks.TESTNET
+  s.status = 'SUCCESS'
+  real = s.hash
+  s.hash = 'f'.repeat 64
+  assert.equal (waitForIt launch(s)).reason,'evidence'
+  s.hash = real
+  body = s.body
+  s.body = s.persisted.xdr
+  assert.equal (waitForIt launch(s)).reason,'evidence'
+  s.body = body
+  s.broken = yes
+  assert.equal (waitForIt launch(s)).reason,'unreachable'
+  s.broken = no
+  s.drop = yes
+  assert.equal (waitForIt launch(s)).reason,'unreachable'
+  s.drop = no
+  s.status = 'FAILED'
+  assert.equal (waitForIt launch(s)).status,'failed'
+  assert.equal (waitForIt launch(s)).status,'failed'
+  assert.equal s.sends,1
+  assert.equal s.signs,1
+
+# A wallet is external. It could sign for a different network, insert a
+# second payment, change fees, duplicate signatures or send malformed XDR.
+test '001 · the exact body, network, signer, hint and signature must match', (t) ->
+  s = ledger folder(t)
+  waitForIt launch(s)
+  entry = s.persisted
+  assert.ok verifySigned(entry,s.body)
+  forEvery value in [null,'x'.repeat(8193),'not XDR',entry.xdr,s.body + ' ']
+    assert.equal verifySigned(entry,value),no
+  assert.ok not verifySigned(Object.assign({},entry,{passphrase:Networks.PUBLIC}),s.body)
+  assert.ok not verifySigned(Object.assign({},entry,{digest:'0'.repeat(64)}),s.body)
+  wrongNetwork = TransactionBuilder.fromXDR entry.xdr,Networks.PUBLIC
+  wrongNetwork.sign s.issuer
+  assert.ok not verifySigned(entry,wrongNetwork.toXDR())
+  tx = TransactionBuilder.fromXDR entry.xdr,Networks.TESTNET
+  tx.sign s.treasury
+  assert.ok not verifySigned(entry,tx.toXDR())
+  tx.sign s.issuer
+  assert.ok not verifySigned(entry,tx.toXDR())
+  extra = TransactionBuilder.cloneFrom(tx).addOperation(Operation.setOptions({homeDomain:'other.example'})).build()
+  extra.sign s.issuer
+  assert.ok not verifySigned(entry,extra.toXDR())
+  changed = TransactionBuilder.cloneFrom(tx,{fee:'500'}).build()
+  changed.sign s.issuer
+  assert.ok not verifySigned(entry,changed.toXDR())
+
+# Fail closed before a signing device sees the request or if the user
+# stops after handoff. Treat expired quotes independently of RPC time.
+test '001 · explicit approval on both sides of the wallet, no spending on stale evidence', (t) ->
+  clock = Date.now()
+  t.mock.method Date,'now', -> clock
+  forEvery mode in ['invalid','deny','timeout','fee','wallet-error','expires','sequence','review']
+    s = ledger folder(t)
+    if mode is 'invalid'
+      s.adapter.sign = -> 'private detail'
+    if mode is 'wallet-error'
+      s.adapter.sign = -> panic make Error 'private detail'
+    if mode is 'review'
+      s.adapter.review = (step) ->
+        clock += 301000
+        step.digest
+      waitForIt assert.rejects(launch(s),/expired/)
+      assert.equal history(s.folder).last,null
+      clock -= 301000
+      continue
+    s.adapter.submit = (step) ->
+      s.fee = '101' if mode is 'fee'
+      s.seq = '11' if mode is 'sequence'
+      clock += 301000 if mode is 'expires'
+      s.network = Networks.PUBLIC if mode is 'timeout'
+      if mode is 'deny' then null otherwise step.digest
+    result = waitForIt launch(s)
+    assert.equal result.status,'held',mode
+    assert.equal s.sends,0
+    assert.ok not JSON.stringify(result).includes('private detail')
+    clock -= 301000 if mode is 'expires'
+
+# Drive the full history. Pending and duplicate replies require a fresh
+# lookup. A delayed Horizon view must never repeat a completed operation.
+test '001 · refresh between steps and bind the journal to this exact draft and pair', (t) ->
+  s = ledger folder(t)
+  s.ready = no
+  s.domain = ''
+  s.queue = 'DUPLICATE'
+  first = waitForIt launch(s)
+  assert.equal first.phase,'setup'
+  assert.equal first.status,'confirmed'
+  waitForIt assert.rejects(launch(s),/already confirmed/)
+  waitForIt assert.rejects(client.signNext(s.folder,{issuer:s.pair.distributor,distributor:s.pair.issuer},s.adapter,s.request),/different draft/)
+  s.ready = yes
+  s.domain = 'wrong.example'
+  waitForIt assert.rejects(launch(s),/existing home domain/)
+  s.domain = ''
+  assert.equal (waitForIt launch(s)).phase,'domain'
+  s.domain = 'spud.example'
+  s.seq = '11'
+  s.delegated = yes
+  waitForIt assert.rejects(launch(s),/Permanent lock held/)
+  s.delegated = no
+  s.reads = 0
+  s.wrongDomain = yes
+  waitForIt assert.rejects(launch(s),/point to each other/)
+  s.wrongDomain = no
+  assert.equal (waitForIt launch(s)).phase,'issue'
+  assert.deepEqual history(s.folder).phases,['setup','domain','issue']
+  assert.equal s.sends,3
+  assert.equal s.signs,3
+
+# Even two independent readers of the very same quote must compete
+# for a single atomic claim before either can call the signing function.
+test '001 · concurrent terminals cannot request a second signature', (t) ->
+  s = ledger folder(t)
+  s.queue = 'TRY_AGAIN_LATER'
+  results = waitForIt Promise.allSettled([launch(s),launch(s)])
+  assert.equal s.sends,1
+  assert.equal s.signs,1
+  assert.ok results.some((result) -> result.value?.reason is 'submission')
+  assert.ok results.some((result) -> result.reason?.message.includes('reserve'))
+  assert.equal (waitForIt launch(s)).status,'confirmed'
+
+# Check actual prompts and exit codes for interrupted, declined, failed
+# and confirmed operations. All selected accounts are disposable.
+test '001 · guided testnet commands and recovery stay separate from the preview', (t) ->
+  s = ledger folder(t)
+  args = ['sign',s.folder,'--testnet']
+  keys = [s.pair.issuer,s.pair.distributor]
+  forEvery invalid in [['sign'],['sign','--mainnet'],['recover','--testnet'],['recover','a','b']]
+    assert.equal (waitForIt terminalRun(s,invalid,[])).status,2
+  assert.match (waitForIt terminalRun(s,['recover',s.folder],[])).text,/No local/
+  declined = waitForIt terminalRun(s,args,keys.concat('1'))
+  assert.equal declined.status,3
+  assert.match declined.text,/Declined/
+  assert.equal s.signs,0
+  assert.equal history(s.folder).last,null
+  s.status = 'NOT_FOUND'
+  pending = waitForIt terminalRun(s,args,keys.concat('2'))
+  assert.match pending.text,/Held/
+  assert.match pending.text,/permanently disable/
+  s.status = 'FAILED'
+  failed = waitForIt terminalRun(s,args,[])
+  assert.match failed.text,/Failed in ledger/
+  assert.equal s.signs,1
+  other = ledger folder(t)
+  other.ready = no
+  ok = waitForIt terminalRun(other,['sign','--testnet',other.folder],[other.pair.issuer,other.pair.distributor,'2'])
+  assert.match ok.text,/Confirmed on testnet/
+  assert.equal ok.status,0
+
+# Malformed journal records must never masquerade as a blank project.
+test '001 · reject symlinks, checksum damage, missing records and crossed histories', (t) ->
+  location = folder t
+  symlinkSync folder(t),join(location,'.penny')
+  assert.throws (-> history(location)),/real local/
+  forEvery value in ['{"value":32,"checksum":"invalid"}','{}','bad','x'.repeat(16385)]
+    path = folder t
+    writeFileSync join(history(path).root,'1.request'),value
+    assert.throws (-> history(path)),/damaged/
+  dir = folder t
+  root = history(dir).root
+  record root,'2.request',{network:'testnet'}
+  assert.throws (-> history(dir)),/Missing Penny/
+  record root,'1.request',{network:'testnet',previous:checksum(null),phase:'issue',digest:'abc'}
+  assert.throws (-> history(dir)),/Unexpected records/
+  record root,'1.receipt',{digest:'wrong',status:'confirmed'}
+  assert.throws (-> history(dir)),/does not match/
+  forEvery suffix in ['.dispatch','.receipt']
+    dir = folder t
+    root = history(dir).root
+    record root,'1.request',{network:'testnet',previous:checksum(null),digest:'x'}
+    record root,'1' + suffix,{digest:if suffix is '.dispatch' then 'y' otherwise 'x',status:'other'}
+    assert.throws (-> history(dir)),/does not match/
+  dir = folder t
+  record history(dir).root,'1.request',{network:'testnet',previous:'broken'}
+  assert.throws (-> history(dir)),/Inconsistent/
+
+# Block example addresses and uncommitted policies. The preflight
+# must never sign an expired public rehearsal.
+test '001 · require real testnet identities and a concrete policy', (t) ->
+  s = ledger folder(t)
+  waitForIt assert.rejects(client.signNext(s.folder,client.exampleRelease(s.coin).pair,s.adapter,s.request),/example accounts/)
+  path = join s.folder,'penny.mamba'
+  writeFileSync path,readFileSync(path,'utf8').replace('limited-edition','undecided')
+  waitForIt assert.rejects(launch(s),/policy holds/)
+  assert.equal s.signs,0
+
+# Declining submission after signing is different from a transport
+# interruption. The original wallet could still act independently.
+test '001 · a post-signing hold leaves a wallet-only journal and no dispatch', (t) ->
+  s = ledger folder(t)
+  s.confirmation = '1'
+  s.status = 'NOT_FOUND'
+  reply = waitForIt terminalRun(s,['sign','--testnet',s.folder],[s.pair.issuer,s.pair.distributor,'2'])
+  assert.match reply.text,/held the signed transaction/
+  assert.equal s.sends,0
+  assert.equal history(s.folder).dispatch,no
+  cwd = process.cwd()
+  attempt
+    process.chdir s.folder
+    check = waitForIt terminalRun(s,['recover'],[])
+    assert.match check.text,/never reached submission/
+  regardless
+    process.chdir cwd
+
+# A multiline clipboard or a queued decision must not authorize sending.
+# The real readline adapter runs in terminal mode against memory streams.
+test 'Hide signed bytes and reject a pasted second answer before dispatch', (t) ->
+  s = ledger folder(t)
+  s.paste = yes
+  result = waitForIt terminalRun(s,['sign',s.folder,'--testnet'],[s.pair.issuer,s.pair.distributor,'2'])
+  assert.equal result.status,3
+  assert.ok s.reply.length > 100
+  assert.equal result.text.includes(s.reply.slice(-32)),no
+  assert.equal s.sends,0
+  assert.equal history(s.folder).dispatch,no

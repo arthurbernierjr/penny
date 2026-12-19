@@ -1,0 +1,176 @@
+# Kofu renders a complete draft at build time. All project text enters as
+# text nodes, including Markdown paragraphs. No runtime script or wallet.
+grab {Komponent} from '@codecomeup/kofu'
+grab {render} from '@codecomeup/kofu/core/render'
+grab {main,div,p,span,a,h1,h2,img,header,footer,nav,section,strong,code,label,input} from '@codecomeup/kofu/view'
+
+# The medallion and the Stellar metadata point at the same PNG. Hide the
+# surrounding hand-drawn ornaments from assistive technology.
+medallion = (coin) ->
+  div '.medal', ->
+    div '.orbit',{'aria-hidden':'true'}, ->
+      span '.spark', '✦'
+      span '.spark','✧'
+      span '.spark','✦'
+      span '.spark','✦'
+    img {src:'/penny/coin.png',alt:coin.name + ' medallion',width:960,height:960}
+
+# Use a dedicated final line for the last word of a multiword name.
+headline = (name) ->
+  parts = name.split(' ')
+  last = parts.pop()
+  h1 ->
+    span parts.join(' ') + ' ' if parts.length
+    span '.accent',last
+
+# Only an audited limited issue can render this section. The transaction
+# links open raw public evidence. The amounts describe the snapshot.
+evidence = (report) ->
+  base = 'https://horizon-testnet.stellar.org/transactions/'
+  section '#asset', ->
+    div '.wrap.record', ->
+      div ->
+        p '.label','Stellar testnet  /  Ledger ' + report.observedLedger
+        h2 'Can anyone issue more?'
+        p '.note','No. The issuer sent the whole batch and disabled its only signing key in the same transaction. The built-in token contract still answers to that locked account.'
+        p '.note','These are test tokens. Stellar can reset this network.'
+        a '.file',{href:'/.well-known/stellar.toml'},'View stellar.toml ↗'
+      div '.facts', ->
+        div ->
+          span 'Total issued'
+          strong report.outstanding + ' ' + report.code
+        div ->
+          span 'Treasury'
+          strong report.treasuryBalance + ' ' + report.code
+        div ->
+          span 'Gift recipient'
+          strong report.recipientBalance + ' ' + report.code
+        div '.key', ->
+          span 'Testnet issuer · never send funds'
+          code report.issuer
+        div ->
+          a '.file',{href:base + report.issueHash},'Issue & lock ↗'
+          a '.file',{href:base + report.giftHash},'Gift ↗'
+
+# Describe only the verified starting allocation. A later transfer is
+# outside this receipt, so avoid implying that these are live balances.
+opening = (coin,proof) ->
+  section '#asset', ->
+    div '.wrap.record', ->
+      div ->
+        p '.label','Stellar mainnet  /  Ledger ' + proof.ledger
+        h2 'Who got the first batch?'
+        p '.note',coin.allocation + ' received the entire issue. Balances can change after the first payment.'
+        if proof.locked
+          p '.note','The issuer disabled its only key in that same payment. The built-in contract still named that account as its administrator at verification.'
+        otherwise
+          p '.note','The issuer kept the power to create more. The opening amount is not a cap.'
+        p '.note','No sale, trading venue or later distribution is promised.'
+        a '.file',{href:'/.well-known/stellar.toml'},'View stellar.toml ↗'
+      div '.facts', ->
+        div ->
+          span 'Initial payment'
+          strong coin.issue + ' ' + coin.code
+        div '.key', ->
+          span 'Issuer · match this address and the code'
+          code proof.issuer
+        div '.key', ->
+          span 'Receiving treasury'
+          code proof.treasury
+        div ->
+          a '.file',{href:'https://horizon.stellar.org/transactions/' + proof.transaction},'Check the payment ↗'
+
+caption = (model) ->
+  return 'Stellar mainnet' if model.opening
+  if model.report then 'Testnet run' otherwise 'Testnet draft'
+
+# Issuer and asset code belong together. The sample address is always
+# labeled, even if someone opens a deep link straight to this section.
+identity = (model) ->
+  return opening(model.coin,model.opening) if model.opening
+  if model.report
+    return evidence model.report
+  {coin,issuer,sample} = model
+  section '#asset', ->
+    div '.wrap.record', ->
+      div ->
+        p '.label','Stellar testnet  /  Draft'
+        h2 'Asset details'
+        p '.note','This is a proposed issue. Supply, ownership and issuer permissions remain unverified.'
+        a '.file',{href:'/.well-known/stellar.toml'},'View stellar.toml ↗'
+      div '.facts', ->
+        div ->
+          span 'Proposed issue'
+          strong coin.issue + ' ' + coin.code
+        div ->
+          span 'First recipient'
+          strong coin.allocation or 'Undecided'
+        div ->
+          span 'Issuance plan'
+          strong {'limited-edition':'Limited edition',replenishable:'Allow more issues',undecided:'Undecided'}[coin.policy]
+        div ->
+          span 'Proposed home domain'
+          strong coin.site
+        div '.key', ->
+          span if sample then 'Example issuer · never send funds' otherwise 'Proposed issuer · testnet only'
+          code issuer
+        a '.file',{href:'/penny/coin.png'},'Open artwork ↗'
+
+# Use native controls so the interaction also works offline, with the
+# keyboard and under the static site's script-free content policy.
+playChapter = (play) ->
+  div '.play',{'data-style':play.skin}, ->
+    forEvery choice,i in play.choices
+      div '.answer', ->
+        label ->
+          input {type:'radio',name:'answer','aria-describedby':'result-' + i}
+          span choice.title
+        p {id:'result-' + i},choice.answer
+
+# Keep the substantive story in the project. A second layout can change
+# the visual order without changing the public identity of the asset.
+blueprint CoinPage inheritsFrom Komponent
+  present: ->
+    model = @props
+    {coin,lead,chapters} = model
+    main '#top', ->
+      header '.wrap', ->
+        a '.brand',{href:'#top'}, ->
+          img {src:'/penny/coin.png',alt:'',width:44,height:44}
+          strong coin.code
+        nav ->
+          a {href:'#story'},'The story'
+          a {href:'#asset'},'Asset details'
+        span '.status',caption(model)
+      section '.hero.wrap', ->
+        div '.intro', ->
+          p '.label', 'Stellar  /  ' + coin.code
+          headline coin.name
+          p '.lead',lead
+          a '.cta',{href:'#story'}, ->
+            span 'Read the story'
+            span {'aria-hidden':'true'},'↓'
+        medallion coin
+      section '#story', ->
+        div '.wrap.chapters', ->
+          p '.label','The story'
+          div ->
+            forEvery chapter in chapters
+              if chapter.startsWith('## ')
+                h2 chapter.slice(3)
+              otherwise
+                p chapter
+            playChapter model.play if model.play
+      identity model
+      footer '.wrap', ->
+        span 'Made with Penny & Kofu'
+        a {href:'#top'},'Back to top ↑'
+
+# Only the allowlisted presentation name and escaped title enter the
+# document shell. The entire visitor-facing body comes from Kofu.
+page = (model) ->
+  state = caption model
+  title = model.coin.name.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+  '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>' + title + ' · ' + state + '</title><link rel="icon" href="/penny/coin.png"><link rel="stylesheet" href="/penny/site.css"></head><body class="' + model.theme + '">' + render(CoinPage,model) + '</body></html>'
+
+share {page}

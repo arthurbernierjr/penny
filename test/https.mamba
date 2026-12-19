@@ -1,0 +1,133 @@
+# Local HTTPS rehearsal on the exact SPUD hostname with a throwaway trust
+# anchor. Horizon replies are fixtures. Never disable certificate validation.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {mkdtempSync,readFileSync,rmSync} from 'node:fs'
+grab {execFileSync} from 'node:child_process'
+grab {tmpdir} from 'node:os'
+grab {join} from 'node:path'
+grab {createServer,get} from 'node:https'
+grab {once} from 'node:events'
+grab {PassThrough} from 'node:stream'
+grab {Networks} from '@stellar/stellar-sdk/base'
+grab {readProject,stellar} from '..'
+grab {run} from '../dist/cli'
+root = 'examples/spud'
+coin = readProject readFileSync(root + '/penny.mamba','utf8')
+client = stellar {network:'testnet'}
+pair = require '../examples/spud/accounts.mamba'
+issuer = pair.distributor
+bundle = client.site root,coin,issuer
+meta = bundle.files['.well-known/stellar.toml']
+image = bundle.files['penny/coin.png']
+base = 'https://spud.example'
+
+# The two hosted files are tested independently. Simulate swapped artwork,
+# stale configuration, a live claim, wrong network and missing CORS.
+provider = (mode) ->
+  calls = []
+  request = (url,options) ->
+    calls.push url
+    assert.equal options.redirect,'error'
+    assert.ok options.signal instanceof AbortSignal
+    if url is base + '/.well-known/stellar.toml'
+      text = meta
+      headers = {'content-type':'text/plain; charset=utf-8','access-control-allow-origin':'*'}
+      if mode is 'cors'
+        headers['access-control-allow-origin'] = base
+      if mode is 'mime'
+        headers['content-type'] = 'text/html'
+      if mode is 'blank'
+        return make Response Buffer.alloc(1)
+      if mode is 'large'
+        text = ' '.repeat(100001)
+      if mode is 'missing'
+        text = 'VERSION = "2.7.0"'
+      if mode is 'wrong'
+        text = meta.replace(issuer,pair.issuer)
+      if mode is 'live'
+        text = meta.replace('"test"','"live"')
+      if mode is 'duplicate'
+        text += meta.slice(meta.indexOf('[['))
+      if mode is 'other'
+        text += '\n[[CURRENCIES]]\ncode = "OTHER"\nissuer = "' + issuer + '"\n'
+      return make Response text,{headers:headers}
+    if url is base + '/penny/coin.png'
+      data = if mode is 'image' then 'wrong' otherwise image
+      return make Response data,{headers:{'content-type':'image/png'}}
+    if url is 'https://horizon-testnet.stellar.org/'
+      network = if mode is 'network' then Networks.PUBLIC otherwise Networks.TESTNET
+      return Response.json {network_passphrase:network}
+    assert.equal url,'https://horizon-testnet.stellar.org/accounts/' + issuer
+    headers = {'latest-ledger':'151'}
+    headers['latest-ledger'] = '0' if mode is 'ledger'
+    if mode is 'inactive'
+      return Response.json {type:'https://stellar.org/horizon-errors/not_found'},{status:404,headers:headers}
+    home = if mode is 'unlinked' then 'another.example' otherwise 'spud.example'
+    home = 'invalid domain' if mode is 'bad-domain'
+    account = if mode is 'identity' then pair.issuer otherwise issuer
+    Response.json {account_id:account,home_domain:home},{headers:headers}
+  {calls,request}
+
+# Only the declared domain may serve the metadata and image. Fail early
+# before revealing a testnet address if the hosted evidence is wrong.
+test '001 · reject substitute metadata, images and network evidence', ->
+  waitForIt assert.rejects(client.verifySite(root,coin,pair.issuer),/own public/)
+  forEvery mode in ['cors','mime','blank','large','missing','wrong','live','duplicate','image','network','identity','ledger','bad-domain']
+    server = provider mode
+    waitForIt assert.rejects(client.verifySite(root,coin,issuer,server.request),/Access-Control|Expected|Oversized|CURRENCIES|review|PNG|network|issuer/i)
+    if mode in ['wrong','live','duplicate']
+      assert.equal server.calls.length,1
+
+# The CLI returns a hold on an absent or mismatched back-link, even with
+# valid hosting. A verified link says nothing about available signing keys.
+test '001 · independently check hosting and testnet issuer from the CLI', ->
+  forEvery mode in ['other','unlinked','inactive']
+    server = provider mode
+    input = make PassThrough()
+    output = make PassThrough()
+    input.end coin.site + '\n' + issuer + '\n'
+    status = waitForIt run(['site',root,'--verify'],{stdin:input,stdout:output,stderr:output,env:{},fetch:server.request})
+    text = String(output.read())
+    assert.equal status,(if mode is 'other' then 0 otherwise 3),text
+    assert.match text,/HTTPS metadata and PNG match/
+    assert.equal text.includes('Hold any lock'),mode isnt 'other'
+    assert.equal server.calls.length,4
+
+# Use loopback routing while verifying the certificate against spud.example.
+# The machine's DNS and trust store remain unchanged.
+test '001 · serve Kofu, metadata, fonts and PNG separately over verified TLS', (t) ->
+  dir = mkdtempSync join(tmpdir(),'penny-https-')
+  t.after -> rmSync dir,{recursive:yes,force:yes}
+  execFileSync 'openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=spud.example','-addext','subjectAltName=DNS:spud.example','-keyout','key.pem','-out','cert.pem'],{cwd:dir,stdio:'ignore'}
+  cert = readFileSync join(dir,'cert.pem')
+  key = readFileSync join(dir,'key.pem')
+  http = createServer {cert:cert,key:key},client.handler(bundle)
+  http.listen 0,'127.0.0.1'
+  waitForIt once(http,'listening')
+  t.after -> http.close()
+  fetchLocal = (url,options = {}) ->
+    make Promise (accept,reject) ->
+      settings = {ca:cert,servername:'spud.example',hostname:'127.0.0.1',port:http.address().port,path:url.slice(base.length),method:options.method}
+      req = get settings,(res) ->
+        chunks = []
+        res.on 'data',(chunk) -> chunks.push chunk
+        res.on 'end', -> accept make Response Buffer.concat(chunks),{status:res.statusCode,headers:res.headers}
+      req.on 'error',reject
+  forEvery path in ['/','/penny/site.css','/penny/display.woff2','/penny/body.woff2','/penny/licenses.txt']
+    res = waitForIt fetchLocal(base + path)
+    assert.equal res.status,200
+    assert.ok res.headers.get('content-security-policy').includes("default-src 'none'")
+  forEvery path in ['/penny.mamba','/../story.md','/.env','/constructor','/penny/%2e%2e/private.txt']
+    absent = waitForIt fetchLocal(base + path)
+    assert.equal absent.status,404
+  refused = waitForIt fetchLocal(base + '/',{method:'POST'})
+  assert.equal refused.status,404
+  head = waitForIt fetchLocal(base + '/.well-known/stellar.toml',{method:'HEAD'})
+  assert.equal head.headers.get('access-control-allow-origin'),'*'
+  adapter = provider 'ready'
+  request = (url,opts) ->
+    if url.startsWith(base + '/') then fetchLocal(url,opts) otherwise adapter.request(url,opts)
+  result = waitForIt client.verifySite(root,coin,issuer,request)
+  assert.equal result.linked,yes
+  assert.equal result.ledger,151

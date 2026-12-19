@@ -1,0 +1,110 @@
+# A small terminal UI using Node's line editor. Interactive terminals get
+# arrow navigation. Pipes use the same numbered choices without ANSI codes.
+grab {createInterface} from 'node:readline'
+grab {Writable} from 'node:stream'
+grab {randomInt} from 'node:crypto'
+
+# The same cancellation token represents EOF, Ctrl-C and an explicit exit.
+cancelled = make Error 'Cancelled. Nothing saved.'
+
+# terminal(input, output, color) owns one readline session for this run.
+# Keeping an iterator avoids losing piped answers between consecutive prompts.
+terminal = (input,output,color) ->
+  tty = Boolean(input.isTTY and output.isTTY)
+  # Filter the line editor's echo only. The wallet prompt itself goes
+  # directly to the terminal. No envelope is put in readline history.
+  muted = no
+  queued = 0
+  relay = (chunk,encoding,done) ->
+    output.write chunk unless muted
+    done()
+  display = make Writable {write:relay}
+  display.columns = output.columns
+  line = createInterface {input:input,output:display,terminal:tty,historySize:0,crlfDelay:Infinity}
+  lines = line[Symbol.asyncIterator]()
+  line.on 'line', -> queued += 1
+  line.on 'SIGINT', -> line.close()
+
+  # gold('PENNY') emphasizes only headings and the current choice.
+  gold = (value) ->
+    if tty and color then '\x1b[1;38;5;221m' + value + '\x1b[0m' otherwise value
+
+  # say('Saved') also works when stdout is a simple pipe.
+  say = (value) -> output.write value + '\n'
+
+  # ask('Name') returns one complete line. Ctrl-D never accepts a default.
+  ask = (label) ->
+    # A pipe may have closed after queuing multiple answers. Consume them
+    # without asking readline to resume a finished stream.
+    unless line.closed
+      line.setPrompt gold('  › ') + label + '  '
+      line.prompt()
+    result = waitForIt lines.next()
+    if result.done or result.value.trim() is '/cancel'
+      panic cancelled
+    queued -= 1
+    result.value.trim()
+
+  # Reject both complete lines and partial text queued at a boundary.
+  # Use a fresh challenge after verification so a delayed clipboard
+  # paste cannot supply a predictable second approval.
+  fresh = ->
+    if line.closed or queued or line.line
+      panic cancelled
+  signedInput = ->
+    fresh()
+    muted = yes
+    attempt
+      say '  Paste only the signed transaction XDR. Input hidden. Never paste a secret key.'
+      value = waitForIt ask ''
+      fresh()
+      value
+    regardless
+      muted = no
+      say ''
+  confirm = (action) ->
+    fresh()
+    phrase = action + ' ' + randomInt(100000,1000000)
+    answer = waitForIt ask('Type ' + phrase + ' to submit once or Enter to hold')
+    fresh()
+    answer is phrase
+
+  # choose('Policy', choices) supports arrow keys with wraparound and a
+  # numeric shortcut. Repaint the existing menu instead of adding log noise.
+  choose = (heading,choices,initial = 0) ->
+    cursor = initial
+    say '\n  ' + gold(heading)
+    paint = ->
+      forEvery item,i in choices
+        row = (i + 1) + '  ' + item
+        say if cursor is i then gold('  ❯ ' + row) otherwise '    ' + row
+    arrow = (char,key) ->
+      if key.name is 'up' or key.name is 'down'
+        step = if key.name is 'up' then -1 otherwise 1
+        cursor = (cursor + choices.length + step) % choices.length
+        output.write '\r\x1b[' + choices.length + 'A\x1b[J'
+        paint()
+        line.prompt(yes)
+    paint()
+    input.on 'keypress',arrow if tty
+    attempt
+      selected = null
+      while selected is null
+        hint = if tty then '↑ ↓  Move   Enter  Select' otherwise 'Choose a number'
+        answer = waitForIt ask hint
+        if not answer
+          selected = cursor
+        otherwise if /^[1-9]$/.test(answer) and Number(answer) <= choices.length
+          selected = Number(answer) - 1
+        otherwise
+          say '  Pick a number in the menu or type /cancel.'
+          paint()
+      selected
+    regardless
+      input.off 'keypress',arrow if tty
+
+  # close() restores terminal modes even if validation or saving failed.
+  close = -> line.close()
+  {gold,say,ask,signedInput,confirm,choose,close}
+
+share {terminal,cancelled}

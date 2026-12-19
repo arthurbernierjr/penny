@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240" role="img" aria-label="Gold SPUD medallion with a smiling potato hugging a red heart">
+<defs>
+<linearGradient id="spud-a" x2=".74" y2="1"><stop stop-color="#fff3b3"/><stop offset=".28" stop-color="#f4b447"/><stop offset=".45" stop-color="#fff1a2"/><stop offset=".75" stop-color="#b86a1f"/><stop offset="1" stop-color="#ffda75"/></linearGradient>
+<radialGradient id="spud-b" cx=".32" cy=".2" r=".88"><stop stop-color="#ffdc89"/><stop offset="1" stop-color="#df8430"/></radialGradient>
+<path id="spud-lettering" d="M33 123 A87 87 0 0 1 207 123"/><path id="spud-bottom" d="M26 119 A94 94 0 0 0 214 119"/>
+</defs>
+<circle cx="120" cy="125" r="109" fill="#96511d" stroke="#6d3717" stroke-width="3"/>
+<circle cx="120" cy="119" r="110" fill="url(#spud-a)" stroke="#ffe38e" stroke-width="1.5"/>
+<circle cx="120" cy="119" r="104" fill="#342216" stroke="#ad691e" stroke-width="3" stroke-dasharray="1.4 4.1"/>
+<g font-family="ui-monospace,monospace" fill="#ffdc85" text-anchor="middle" font-weight="bold">
+<text font-size="14.5" letter-spacing="2.6"><textPath href="#spud-lettering" startOffset="50%">CODE COME UP</textPath></text>
+<text font-size="16" letter-spacing="3.3"><textPath href="#spud-bottom" startOffset="50%">SPUD • 001</textPath></text></g>
+<circle cx="120" cy="119" r="78" fill="url(#spud-a)"/><circle cx="120" cy="119" r="74" fill="#603c20"/>
+<g stroke="#281b12" stroke-width="4.3" stroke-linejoin="round" stroke-linecap="round"><path d="M117 60C89 60 85 86 72 105C55 132 65 171 100 177C125 181 155 178 169 161C183 143 171 116 164 96C157 75 143 58 117 60Z" fill="url(#spud-b)"/>
+<path d="M89 95Q98 73 112 73" stroke="#ffebad" fill="none"/>
+<path d="M96 105q5-9 10 0M133 105q6-9 11 0M113 110q7 10 14 0" fill="none"/>
+<path d="M92 114h7M143 114h7" stroke="#ed7d49" stroke-width="6"/>
+<path d="M120 166C105 156 88 144 94 131C100 119 113 122 120 131C128 120 142 119 147 132C152 144 135 159 120 166Z" fill="#f55f4d"/>
+<path d="M78 133q4 14 18 14c12 0 12-13 3-14l-7-2M161 133q-5 14-17 14c-12 0-12-13-3-14l7-2" fill="#efab53"/>
+<path d="M127 82l3 1M151 92l1 1M83 120l1-2M91 161l2 1M148 162l2-2" stroke="#a35e2b" stroke-width="3.6"/></g>
+<path d="M32 109l3 8 8 2-8 2-3 8-3-8-8-2 8-2zm176 0 3 8 8 2-8 2-3 8-3-8-8-2 8-2z" fill="#ffda80"/>
+</svg>

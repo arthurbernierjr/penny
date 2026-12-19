@@ -1,0 +1,23 @@
+# Install a portable Node shebang after strict compilation. This keeps
+# the npm binary executable while its source remains entirely MambaScript.
+grab {readFileSync,writeFileSync,chmodSync} from 'node:fs'
+# Reject stale JavaScript left by a renamed or deleted source module.
+grab assert from 'node:assert/strict'
+grab {readdirSync} from 'node:fs'
+expected = readdirSync('src').filter((file) -> file.endsWith('.mamba')).map((file) -> file.slice(0,-6) + '.js')
+actual = readdirSync('dist').filter((file) -> file.endsWith('.js'))
+assert.deepEqual actual.sort(),expected.sort(),'Unexpected compiled modules. Build in a clean checkout.'
+program = readFileSync 'dist/cli.js','utf8'
+writeFileSync 'dist/cli.js','#!/usr/bin/env node\n' + program
+chmodSync 'dist/cli.js',493
+
+# Keep the generated site self-contained. Redistribute the font licenses
+# with the two Latin variable fonts. Consumers need no build dependencies.
+grab {copyFileSync} from 'node:fs'
+fontRoot = 'node_modules/@fontsource-variable/'
+copyFileSync 'src/receipt.css','dist/receipt.css'
+copyFileSync 'src/site.css','dist/site.css'
+copyFileSync fontRoot + 'fraunces/files/fraunces-latin-full-normal.woff2','dist/display.woff2'
+copyFileSync fontRoot + 'dm-sans/files/dm-sans-latin-wght-normal.woff2','dist/body.woff2'
+licenses = ['fraunces','dm-sans'].map (font) -> readFileSync(fontRoot + font + '/LICENSE','utf8')
+writeFileSync 'dist/licenses.txt',licenses.join('\n\n')

@@ -1,0 +1,11 @@
+# Public Penny draft. Keep wallet keys out of this file.
+coin =
+  name: 'I Read the Docs'
+  code: 'RTFM'
+  issue: '3'
+  policy: 'replenishable'
+  allocation: 'Library desk'
+  image: 'art/rtfm.png'
+  story: 'story.md'
+  site: 'rtfm.example'
+share coin

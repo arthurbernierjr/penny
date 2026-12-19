@@ -1,0 +1,62 @@
+# Fully disconnected launch simulator. The only funded accounts and
+# transaction records here are JSON objects inside this process.
+grab {Networks,TransactionBuilder,xdr} from '@stellar/stellar-sdk/base'
+grab {create} from './public.mamba'
+grab {launchPublic,recoverPublic} from '../..'
+
+# Standalone classic operation receipts with the charged fee in XDR.
+openingResult = (policy,fee) ->
+  results = [xdr.OperationResult.opInner(xdr.OperationResultTr.payment(xdr.PaymentResult.paymentSuccess()))]
+  if policy is 'limited-edition'
+    results.push xdr.OperationResult.opInner(xdr.OperationResultTr.setOptions(xdr.SetOptionsResult.setOptionsSuccess()))
+  encoded = make xdr.TransactionResult {feeCharged:BigInt(fee),result:xdr.TransactionResultResult.txSuccess(results),ext:xdr.TransactionResultExt.v0()}
+  encoded.toXdr 'base64'
+
+scenario = (t,policy = 'limited-edition',code = 'SPUD',source = 'examples/spud') ->
+  s = create t,policy,code,source
+  {request,rpc} = s.adapters
+  s.sent = 0
+  s.signed = 0
+  s.host = null
+  s.adapters.approve = (review) -> review.digest
+  s.adapters.authorize = (review) -> review.digest
+  s.adapters.sign = (body,review) ->
+    s.signed += 1
+    tx = TransactionBuilder.fromXDR body,Networks.PUBLIC
+    tx.sign s.key
+    tx.toXDR()
+  s.adapters.submit = (body) ->
+    s.sent += 1
+    tx = TransactionBuilder.fromXDR body,Networks.PUBLIC
+    hash = Buffer.from(tx.hash()).toString('hex')
+    s.tx = {hash:hash,ledger:81,successful:yes,envelope_xdr:body,fee_charged:tx.fee}
+    s.result = {txHash:hash,ledger:81,status:'SUCCESS',envelopeXdr:body}
+    s.tx.result_xdr = openingResult policy,tx.fee
+    s.result.resultXdr = s.tx.result_xdr
+    s.ledger.sequence = 82
+    s.a.sequence = tx.sequence
+    s.ops.push {type:'payment',transaction_hash:hash}
+    s.line.balance = tx.operations[0].amount
+    s.asset.balances.authorized = s.line.balance
+    if policy is 'limited-edition'
+      s.a.signers[0].weight = 0
+      s.a.thresholds.low_threshold = 1
+      s.ops.push {type:'set_options',transaction_hash:hash}
+    panic make Error 'Simulated connection loss after commit'
+  s.adapters.rpc = (method,params) ->
+    if method is 'getTransaction' and params.hash is s.tx.hash
+      return s.result
+    rpc method,params
+  s.adapters.request = (url,options) ->
+    if s.tx and url is 'https://horizon.stellar.org/transactions/' + s.tx.hash
+      return make Response JSON.stringify(s.tx)
+    if s.host and url.startsWith('https://' + s.terms.domain + '/')
+      name = url.split(s.terms.domain + '/')[1] or 'index.html'
+      types = {html:'text/html',toml:'text/plain',woff2:'font/woff2',png:'image/png',css:'text/css'}
+      return make Response s.host[name],{headers:{'content-type':types[name.split('.').at(-1)],'access-control-allow-origin':'*'}}
+    request url,options
+  s.launch = -> launchPublic(s.folder,s.terms,s.adapters)
+  s.recover = -> recoverPublic(s.folder,s.adapters)
+  s
+
+share {scenario,openingResult}

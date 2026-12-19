@@ -1,0 +1,194 @@
+# Phase 5 is an unsigned rehearsal. Each transaction is expired, has one
+# payer and is built from independent public inputs. A later distribution
+# has its own hash and is never included in the issuance envelope.
+grab {isDeepStrictEqual} from 'node:util'
+grab {Networks,hash,Operation,xdr,decodeAddressToMuxedAccount,encodeMuxedAccountToAddress} from '@stellar/stellar-sdk/base'
+grab {checkSequence,asset,payment,trustline} from './classic'
+grab {positiveUnits,fromBaseUnits,toBaseUnits} from './amount'
+grab {normalize,sandbox} from './project'
+grab {fields} from './plan'
+grab {releaseInputs,quoteInputs} from './wallets'
+grab {sampleSnapshot} from './sample'
+grab {walletSnapshot} from './testnet'
+grab {controls,readAdmin} from './controls'
+
+# Describe the SDK-decoded operation, never a label supplied by the caller.
+# An operation with no explicit source uses the transaction fee payer.
+describe = (op,payer) ->
+  source = op.source or payer
+  if op.type is 'payment'
+    return {type:op.type,source:source,code:op.asset.getCode(),issuer:op.asset.getIssuer(),destination:op.destination,amount:op.amount}
+  if op.type is 'changeTrust'
+    return {type:op.type,source:source,code:op.line.getCode(),issuer:op.line.getIssuer(),limit:op.limit}
+  if op.type is 'setTrustLineFlags'
+    return {type:op.type,source:source,code:op.asset.getCode(),issuer:op.asset.getIssuer(),trustor:op.trustor,authorized:op.flags.authorized,maintainOnly:op.flags.authorizedToMaintainLiabilities}
+  if op.type is 'setOptions' and op.homeDomain
+    return {type:op.type,source:source,homeDomain:op.homeDomain}
+  if op.type is 'setOptions' and op.masterWeight is 0
+    return {type:op.type,source:source,masterWeight:op.masterWeight,thresholds:[op.lowThreshold,op.medThreshold,op.highThreshold]}
+  panic make Error 'Unrecognized release operation. Discard the preview.'
+
+# Only the public network identifier is shared across reports. This module
+# constructs unsigned testnet V1 transactions with time bounds exclusively.
+# Use the SDK's typed payload for that variant, just as Transaction.hash()
+# does, without requesting a defensive copy of a transaction we just decoded.
+testnetId = xdr.Hash.fromXdr hash(Networks.TESTNET)
+testnetDigest = (tx) ->
+  tagged = xdr.TransactionSignaturePayloadTaggedTransaction.envelopeTypeTx tx
+  payload = make xdr.TransactionSignaturePayload {networkId:testnetId,taggedTransaction:tagged}
+  Buffer.from(hash(payload.toXdr())).toString('hex')
+
+# Write the expired classic envelope once with the SDK's typed XDR.
+# The ordinary builder would first create and decode its own defensive
+# copy. Here the SDK reads back the exact bytes that the user receives.
+# Never use this fixed time window for a live transaction.
+transaction = (phase,payer,initial,cursors,rate,operations) ->
+  current = checkSequence(cursors.get(payer) orElse initial)
+  fee = BigInt(rate) * BigInt(operations.length)
+  if fee > BigInt('4294967295')
+    panic make RangeError 'The total transaction fee would exceed the Stellar field limit.'
+  expired = make xdr.TimeBounds {minTime:BigInt(0),maxTime:BigInt(1)}
+  body = make xdr.Transaction {
+    sourceAccount:decodeAddressToMuxedAccount(payer)
+    fee:Number(fee)
+    seqNum:BigInt(current) + BigInt(1)
+    cond:xdr.Preconditions.precondTime(expired)
+    memo:xdr.Memo.memoNone()
+    operations:operations
+    ext:xdr.TransactionExt.v0()
+  }
+  envelope = make xdr.TransactionV1Envelope {tx:body,signatures:[]}
+  encoded = xdr.TransactionEnvelope.envelopeTypeTx(envelope).toXDR('base64')
+  # Read the emitted envelope once. Keep this local so neither callers nor
+  # later previews can edit the transaction behind a displayed digest.
+  decoded = xdr.TransactionEnvelope.fromXdr(encoded,'base64').value.tx
+  source = encodeMuxedAccountToAddress decoded.sourceAccount
+  sequence = String decoded.seqNum
+  bounds = decoded.cond.value
+  cursors.set payer,sequence
+  {
+    phase:phase
+    source:source
+    sequence:sequence
+    feeStroops:String(decoded.fee)
+    bounds:{minTime:String(bounds.minTime),maxTime:String(bounds.maxTime)}
+    operations:decoded.operations.map((op) -> describe(Operation.fromXdrObject(op),source))
+    xdr:encoded
+    digest:testnetDigest(decoded)
+  }
+
+# A gift is a transfer of part of the proposed batch. Report the remaining
+# part of that batch, never a prediction of the treasury's total balance.
+allocation = (coin,pair,token,gift) ->
+  unless gift is null
+    fields gift,['recipient','amount']
+    remaining = BigInt(positiveUnits(coin.issue)) - BigInt(positiveUnits(gift.amount))
+    if remaining < BigInt(0)
+      panic make RangeError 'The later transfer exceeds this proposed issue.'
+    operation = payment token,pair.distributor,gift.recipient,gift.amount
+    return {operation:operation,remaining:fromBaseUnits(String(remaining))}
+  {operation:null,remaining:coin.issue}
+
+# previewRelease(project, pair, snapshot, gift) models the whole proposed
+# issue. A hold leaves every step unusable. Inactive accounts require an
+# independent funding decision and a new snapshot before building XDR.
+previewRelease = (project,wallets,snapshot,gift = null) ->
+  inputs = releaseInputs project,wallets
+  {coin,pair,token} = inputs
+  costs = quoteInputs inputs,snapshot
+  rights = controls token,snapshot,costs.lockRequested
+  transfer = allocation coin,pair,token,gift
+  steps = []
+  holds = costs.fixes.concat rights.concerns
+  if coin.site.length > 32 or coin.site isnt coin.site.toLowerCase()
+    panic make Error 'Use a lowercase home domain of at most 32 bytes.'
+  if costs.lockRequested
+    if coin.site
+      holds.push 'Verify the staged metadata and the issuer home domain together before any permanent lock.'
+    otherwise
+      holds.push 'No home domain requested. A permanent lock could prevent setting one later.'
+    holds.push 'A lock affects every asset of this issuer. Review existing supply and all other uses of this account.'
+  if transfer.operation
+    treasury = costs.distributor
+    available = BigInt(toBaseUnits(treasury.balanceXlm)) - BigInt(toBaseUnits(treasury.reservedXlm)) - BigInt(toBaseUnits(treasury.addedReserveXlm)) - BigInt(toBaseUnits(treasury.sellingLiabilitiesXlm)) - BigInt(toBaseUnits(treasury.estimatedFeesXlm))
+    if available < BigInt(costs.estimatedFeeStroops)
+      holds.push 'Today’s treasury balance cannot also cover the later transfer fee.'
+    holds.push 'Later transfer requires a separate decision. Recheck recipient consent, balances, fees and sequence first.'
+  rate = costs.estimatedFeeStroops
+  line = costs.trustline
+  canModelLock = not costs.lockRequested or rights.signer
+  if canModelLock and costs.issuer.active and costs.distributor.active and line.state isnt 'overflow' and coin.policy isnt 'undecided'
+    cursors = make Map()
+    # Always use the validated address, even if a provider row changes.
+    add = (phase,role,ops) -> steps.push transaction(phase,pair[role],snapshot[role].sequence,cursors,rate,ops)
+    if line.state in ['missing','raise']
+      add 'setup','distributor',[trustline(token,pair.distributor,line.requiredLimit)]
+    if line.authorize
+      grant = Operation.setTrustLineFlags {asset:token,trustor:pair.distributor,flags:{authorized:yes,authorizedToMaintainLiabilities:no}}
+      add 'consent','issuer',[grant]
+    if coin.site and snapshot.issuer.home_domain isnt coin.site
+      add 'domain','issuer',[Operation.setOptions({homeDomain:coin.site})]
+    ops = [Operation.payment({asset:token,destination:pair.distributor,amount:coin.issue})]
+    if costs.lockRequested
+      # Keep the lock and issuance atomic. Neither may succeed alone.
+      # Preserve stronger multisig thresholds. Resetting every weight
+      # to one could give an alternate signer control they never had.
+      [low,medium,high] = rights.signer.thresholds
+      ops.push Operation.setOptions({masterWeight:0,lowThreshold:Math.max(1,low),medThreshold:Math.max(1,medium),highThreshold:Math.max(1,high)})
+    add 'issue','issuer',ops
+    if transfer.operation
+      add 'later','distributor',[transfer.operation]
+  {
+    mode:'expired-rehearsal'
+    source:if snapshot.sample is yes then 'sample' otherwise 'snapshot'
+    network:'testnet'
+    name:coin.name
+    domain:coin.site
+    cap:'unverified'
+    costs:costs
+    controls:rights
+    holds:holds
+    transactions:steps
+    later:if transfer.operation then {recipient:gift.recipient,amount:gift.amount,remaining:transfer.remaining,feeStroops:rate} otherwise null
+  }
+
+# Rebuild the ordered set against independent inputs. Deep comparison
+# includes all XDR, hashes, sources, labels, fees and warnings. Return the
+# fresh report so the caller never relies on mutable candidate content.
+reviewRelease = (candidate,project,pair,snapshot,gift = null) ->
+  expected = previewRelease project,pair,snapshot,gift
+  unless isDeepStrictEqual(candidate,expected)
+    panic make Error 'Release differs from the expected operations, account evidence or terms. Reject this quote.'
+  expected
+
+# Explicit sample inputs are reproducible and never used as live evidence.
+# The optional one-token transfer illustrates separate treasury approval.
+exampleRelease = (project) ->
+  coin = normalize project
+  snapshot = sampleSnapshot coin
+  snapshot.sample = yes
+  row = snapshot.issuer
+  row.sequence = sandbox.sequence
+  row.thresholds = {low_threshold:1,med_threshold:1,high_threshold:1}
+  row.signers = [{type:'ed25519_public_key',key:sandbox.issuer,weight:1}]
+  row.flags.auth_revocable = no
+  row.flags.auth_clawback_enabled = no
+  snapshot.distributor.sequence = '20'
+  token = asset coin.code,sandbox.issuer
+  snapshot.sac = {contract:token.contractId(Networks.TESTNET),ledger:1,admin:sandbox.issuer}
+  gift = null
+  if BigInt(positiveUnits(coin.issue)) >= BigInt(10000000)
+    gift = {amount:'1',recipient:'GABQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQHGPC'}
+  {pair:sandbox,snapshot:snapshot,gift:gift}
+
+# Explicit online mode performs public reads plus an admin() simulation.
+# The response is evidence for this rehearsal, never approval to submit.
+checkRelease = (project,wallets,gift = null,request = globalThis.fetch) ->
+  {coin,pair,token} = releaseInputs project,wallets
+  allocation coin,pair,token,gift
+  snapshot = waitForIt walletSnapshot(coin,pair,request)
+  if snapshot.issuer and snapshot.issuer.account_id is pair.issuer
+    snapshot.sac = waitForIt readAdmin(token,snapshot.issuer,request)
+  previewRelease coin,pair,snapshot,gift
+
+share {exampleRelease,previewRelease,reviewRelease,checkRelease,describe}

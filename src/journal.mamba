@@ -1,0 +1,105 @@
+# A private write-once journal for one release in a project directory.
+# Each numbered slot can have one wallet request, a dispatch marker and one ledger result.
+# No signature, secret, raw RPC response or signed envelope is stored.
+grab {openSync,closeSync,writeFileSync,fsyncSync,linkSync,unlinkSync,realpathSync,lstatSync,mkdirSync,readFileSync,constants,readdirSync} from 'node:fs'
+grab {join} from 'node:path'
+grab {createHash,randomUUID} from 'node:crypto'
+
+# Hash the serialized public record so damage cannot silently turn an
+# unknown outcome into permission to advance. Trust the local operator.
+checksum = (value) -> createHash('sha256').update(JSON.stringify(value)).digest('hex')
+
+# Flush directory entries as well as file contents before proceeding.
+flush = (path) ->
+  fd = openSync path,constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+  attempt
+    fsyncSync fd
+  regardless
+    closeSync fd
+
+# The existing .penny directory may also hold staged websites. Always
+# isolate release records from those sites and reject symlinked folders.
+directory = (folder,gift) ->
+  journalRoot folder,(if gift then 'testnet-gift' otherwise 'testnet')
+
+journalRoot = (folder,scope) ->
+  parent = realpathSync folder
+  forEvery name in ['.penny',scope]
+    path = join parent,name
+    mkdirSync path,{recursive:yes,mode:448}
+    unless lstatSync(path).isDirectory()
+      panic make Error 'Use a real local directory for the Penny journal.'
+    flush parent
+    parent = path
+  parent
+
+# linkSync publishes a complete record without replacing a concurrent
+# writer. Only the process that acquired the next slot may call a wallet.
+record = (root,name,value) ->
+  stage = join root,'.tmp-' + randomUUID()
+  fd = openSync stage,'wx',384
+  attempt
+    writeFileSync fd,JSON.stringify({value:value,checksum:checksum(value)})
+    fsyncSync fd
+  regardless
+    closeSync fd
+  attempt
+    linkSync stage,join(root,name)
+    flush root
+  onFail error
+    panic make Error 'Cannot reserve the release record. Run penny recover before doing anything else.'
+  regardless
+    unlinkSync stage
+  value
+
+# Read only small, complete, regular files. Corruption is never treated
+# as an empty journal, even if an interrupted send left no ledger result.
+read = (root,name) ->
+  path = join root,name
+  attempt
+    stat = lstatSync path
+    unless stat.isFile() and stat.size <= 16384
+      panic make Error 'Invalid file.'
+    row = JSON.parse readFileSync(path,'utf8')
+    unless row.checksum is checksum(row.value)
+      panic make Error 'Bad checksum.'
+    return row.value
+  onFail error
+    panic make Error 'Penny journal damaged. Preserve the folder and investigate before signing.'
+
+# Scan the short sequential history. A completed issue permanently closes
+# this launch. Recovery never depends on the current draft still existing.
+history = (folder,gift = no) ->
+  root = directory folder,gift
+  names = readdirSync(root).filter((name) -> not name.startsWith('.tmp-'))
+  log = {root:root,number:0,last:null,dispatch:no,result:null,phases:[]}
+  while names.length
+    serial = String(log.number + 1)
+    name = serial + '.request'
+    unless names.includes(name)
+      panic make Error 'Missing Penny request. Preserve the journal and investigate.'
+    entry = read root,name
+    if entry.network isnt 'testnet' or entry.previous isnt checksum(log.last)
+      panic make Error 'Inconsistent launch history. Do not sign again.'
+    log.number += 1
+    log.last = entry
+    log.phases.push entry.phase
+    names.splice names.indexOf(name),1
+    marker = serial + '.dispatch'
+    log.dispatch = names.includes(marker)
+    if log.dispatch
+      unless read(root,marker).digest is entry.digest
+        panic make Error 'Dispatch record does not match the request.'
+      names.splice names.indexOf(marker),1
+    receipt = serial + '.receipt'
+    log.result = null
+    if names.includes(receipt)
+      log.result = read root,receipt
+      unless log.result.digest is entry.digest and log.result.status in ['confirmed','failed']
+        panic make Error 'Ledger receipt does not match this request.'
+      names.splice names.indexOf(receipt),1
+    if names.length and (log.result?.status isnt 'confirmed' or entry.phase is 'issue')
+      panic make Error 'Unexpected records after a stopped release. Investigate the original hash.'
+  log
+
+share {history,record,checksum,read,journalRoot}

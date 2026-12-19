@@ -1,0 +1,96 @@
+# Public SPUD evidence recorded on Stellar testnet. Replay without
+# credentials or network access, including after a testnet reset.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {Networks,Operation,TransactionBuilder} from '@stellar/stellar-sdk/base'
+grab {stellar,readProject} from '..'
+grab {load} from '../dist/storage'
+client = stellar {network:'testnet'}
+folder = 'examples/spud'
+brief = readProject load(folder)
+coin = Object.assign {},brief,{site:'spud.mastersinhustle.com'}
+proof = require '../examples/spud/testnet.json'
+grab {provider,fixture} from './support/replay.mamba'
+
+# The archived draft deliberately uses .example. Only a matching home
+# domain and independently read mint controls can unlock the public page.
+test '001 · replay both signed transactions and render the verified Kofu receipt', (t) ->
+  t.mock.method globalThis,'fetch',provider(fixture)
+  report = waitForIt client.audit(coin,proof)
+  assert.deepEqual [report.outstanding,report.treasuryBalance,report.recipientBalance],['104','103','1']
+  assert.deepEqual report.thresholds,[0,1,1,1]
+  assert.equal report.admin,proof.issuer
+  assert.equal report.issuanceBlocked,yes
+  assert.equal report.alternateSigners,0
+  assert.equal report.domain,coin.site
+  waitForIt assert.rejects(client.rehearsalSite(folder,brief,proof),/home domain/)
+  bundle = waitForIt client.rehearsalSite(folder,coin,proof)
+  forEvery text in ['Testnet run','103 SPUD','1 SPUD',proof.issueHash,proof.giftHash]
+    assert.ok bundle.files['index.html'].includes(text)
+  assert.equal bundle.files['.well-known/stellar.toml'],client.site(folder,coin,proof.issuer).files['.well-known/stellar.toml']
+
+# Corrupt one claim at a time without issuing, submitting or signing.
+test '001 · refuse false confirmation, altered intent, mixed networks and stale supply', ->
+  check = (patch,pattern) ->
+    copy = Object.assign {},fixture,patch
+    assert.rejects client.audit(coin,proof,provider(copy)),pattern
+  waitForIt check({supplyLedger:1},/Refresh/)
+  waitForIt check({network:Networks.PUBLIC},/requires Stellar testnet/)
+  waitForIt check({snapshot:null},/ledger read unavailable/)
+  waitForIt check({issue:Object.assign({},fixture.issue,{successful:no})},/inclusion/)
+  waitForIt check({gift:Object.assign({},fixture.gift,{ledger:1})},/Refresh/)
+  waitForIt check({asset:Object.assign({},fixture.asset,{contract_id:'other'})},/different asset/)
+  waitForIt check({asset:Object.assign({},fixture.asset,{contracts_amount:'1'})},/observed supply/)
+  waitForIt check({snapshot:{entries:[],latestLedger:fixture.snapshot.latestLedger}},/Missing or inconsistent/)
+  waitForIt assert.rejects(client.audit(coin,Object.assign({},proof,{giftHash:'bad'}),provider(fixture)),/full testnet/)
+  waitForIt assert.rejects(client.audit(Object.assign({},coin,{policy:'replenishable'}),proof,provider(fixture)),/Unexpected operation/)
+  waitForIt assert.rejects(client.audit(coin,Object.assign({},proof,{gift:'2'}),provider(fixture)),/Unexpected operation/)
+
+# Flip a byte in the archived XDR while retaining the correct outer keys.
+# The offsets refer to this fixture only. The production reader uses XDR.
+alter = (index,offset) ->
+  copy = structuredClone fixture
+  entry = copy.snapshot.entries[index]
+  bytes = Buffer.from entry.xdr,'base64'
+  bytes[offset] = bytes[offset] ^ 1
+  entry.xdr = bytes.toString 'base64'
+  provider copy
+
+test '001 · detect substituted accounts, administrator, contract and trustline data', ->
+  waitForIt assert.rejects(client.audit(coin,proof,alter(0,8)),/Issuer account mismatch/)
+  waitForIt assert.rejects(client.audit(coin,proof,alter(1,12)),/built-in/)
+  waitForIt assert.rejects(client.audit(coin,proof,alter(2,8)),/Trustline belongs/)
+  contract = Buffer.from fixture.snapshot.entries[1].xdr,'base64'
+  at = contract.indexOf('Admin')
+  waitForIt assert.rejects(client.audit(coin,proof,alter(1,at)),/administrator/)
+  forEvery request in [alter(0,96),alter(1,at + 20)]
+    result = waitForIt client.audit(coin,proof,request)
+    assert.equal result.issuanceBlocked,no
+    waitForIt assert.rejects(client.rehearsalSite(folder,coin,proof,request),/mint controls/)
+
+# Historical policy and current mint permissions are different facts.
+# Rebuild only unsigned local fixtures. The observed account may be locked
+# today even if no lock appeared in the original payment.
+test '001 · stronger thresholds survive verification and a later lock cannot claim an atomic opening', ->
+  forEvery strength in [0,1,3]
+    tx = TransactionBuilder.fromXDR fixture.issue.envelope_xdr,Networks.TESTNET
+    builder = TransactionBuilder.cloneFrom tx
+    builder.clearOperations()
+    builder.addOperation Operation.payment({asset:client.asset(coin.code,proof.issuer),destination:proof.treasury,amount:coin.issue})
+    if strength
+      builder.addOperation Operation.setOptions({masterWeight:0,lowThreshold:1,medThreshold:1,highThreshold:strength})
+    sample = builder.build()
+    digest = Buffer.from(sample.hash()).toString('hex')
+    data = structuredClone fixture
+    data.issue.envelope_xdr = sample.toXDR()
+    data.issue.hash = digest
+    intent = Object.assign {},proof,{issueHash:digest}
+    read = provider data
+    request = (url,options) -> read(url.replace(digest,proof.issueHash),options)
+    if strength
+      assert.equal (waitForIt client.audit(coin,intent,request)).lockedAtIssue,yes
+    otherwise
+      waitForIt assert.rejects(client.audit(coin,intent,request),/positive issuer/)
+      open = Object.assign {},coin,{policy:'replenishable'}
+      assert.equal (waitForIt client.audit(open,intent,request)).lockedAtIssue,no
+      waitForIt assert.rejects(client.rehearsalSite(folder,open,intent,request),/mint controls/)

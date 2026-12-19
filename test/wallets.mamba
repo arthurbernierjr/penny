@@ -1,0 +1,185 @@
+# Phase 3 SPUD acceptance. Hand-calculated reserves and amounts use the
+# shape of Horizon accounts, never a testnet balance that changes under us.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {readFileSync} from 'node:fs'
+grab {Networks} from '@stellar/stellar-sdk/base'
+grab {stellar,readProject} from '..'
+client = stellar {network:'testnet'}
+project = readProject readFileSync('examples/spud/penny.mamba','utf8')
+wallets = require '../examples/spud/accounts.mamba'
+
+# Both wallets have 2 XLM. Only the cafe owns a trustline entry. The
+# fee floor is intentionally higher than the observed sample.
+funded = (id) ->
+  {
+    account_id:id
+    subentry_count:0
+    num_sponsored:0
+    num_sponsoring:0
+    flags:{auth_required:no}
+    balances:[{asset_type:'native',balance:'2',selling_liabilities:'0'}]
+  }
+
+# Start every scenario with room for exactly 104 whole potatoes.
+snapshot = ->
+  distributor = funded wallets.distributor
+  distributor.subentry_count = 1
+  distributor.balances.push {
+    asset_code:'SPUD'
+    asset_type:'credit_alphanum4'
+    asset_issuer:wallets.issuer
+    balance:'3'
+    buying_liabilities:'2'
+    limit:'109'
+    is_authorized:yes
+  }
+  {
+    passphrase:Networks.TESTNET
+    ledger:{sequence:42,base_reserve_in_stroops:5000000,base_fee_in_stroops:100}
+    stats:{latestLedger:43,inclusionFee:{p90:'90'}}
+    issuer:funded(wallets.issuer)
+    distributor:distributor
+  }
+
+# The sample has a dedicated issuer. One additional reserve is needed
+# only until the receiving account has opened the requested trustline.
+test '001 · separate setup fees, existing reserves and the cost of a later lock', ->
+  before = client.sampleWallets project
+  assert.equal before.checksPassed,no
+  assert.equal before.trustline.state,'missing'
+  assert.equal before.addedReserveXlm,'0.5'
+  assert.equal before.issuerReserveAtRiskXlm,'1'
+  assert.equal before.issuerBalanceAtRiskXlm,'1.09997'
+  assert.equal before.allocation,project.allocation
+  assert.equal before.issuer.estimatedFeesXlm,'0.00003'
+  assert.equal before.distributor.estimatedFeesXlm,'0.00001'
+  assert.equal before.estimatedFeesXlm,'0.00004'
+  after = client.sampleWallets project,yes
+  assert.ok after.checksPassed
+  assert.equal after.addedReserveXlm,'0'
+  assert.equal after.distributor.reservedXlm,'1.5'
+  assert.equal after.estimatedFeesXlm,'0.00003'
+  assert.equal after.trustline.room,'104'
+  longCode = Object.assign {},project,{code:'POTATOES'}
+  assert.ok client.sampleWallets(longCode,yes).checksPassed
+
+# A one-unit change to a buy offer changes a passing preflight into a
+# failed one. It does not charge a second reserve for an existing line.
+test '001 · account for liabilities, full authorization and exact issuer', ->
+  data = snapshot()
+  result = client.quote project,wallets,data
+  assert.equal result.estimatedFeeStroops,'100'
+  assert.equal result.trustline.room,'104'
+  assert.ok result.checksPassed
+  line = data.distributor.balances[1]
+  line.buying_liabilities = '2.0000001'
+  line.is_authorized = no
+  line.is_authorized_to_maintain_liabilities = yes
+  hold = client.quote project,wallets,data
+  assert.equal hold.checksPassed,no
+  assert.equal hold.trustline.room,'103.9999999'
+  assert.equal hold.trustline.requiredLimit,'109.0000001'
+  assert.equal hold.addedReserveXlm,'0'
+  assert.equal hold.operationCount,5
+  assert.match hold.fixes.join(' '),/authorize/
+  line.asset_issuer = wallets.distributor
+  data.issuer.flags.auth_required = yes
+  other = client.quote project,wallets,data
+  assert.equal other.trustline.state,'missing'
+  assert.equal other.trustline.authorize,yes
+  assert.match other.fixes.join(' '),/different issuer/
+
+# Existing sponsorship changes the amount that must remain. A larger
+# network fee sample and an open sell offer affect the shortfall separately.
+test '001 · deduce the one-stroop shortfall for a sponsored account', ->
+  data = snapshot()
+  data.stats.inclusionFee.p90 = '150'
+  data.issuer.num_sponsoring = 2
+  data.issuer.balances[0].balance = '2.1000449'
+  data.issuer.balances[0].selling_liabilities = '0.1'
+  data.distributor.num_sponsored = 1
+  result = client.quote project,wallets,data
+  assert.equal result.issuer.reservedXlm,'2'
+  assert.equal result.distributor.reservedXlm,'1'
+  assert.equal result.issuer.estimatedFeesXlm,'0.000045'
+  assert.equal result.issuer.shortfallXlm,'0.0000001'
+  assert.equal result.checksPassed,no
+
+# Creating two accounts adds two separately paid operations. Neither
+# the issuer nor the cafe can be its own funding wallet before activation.
+test '001 · distinguish account activation from transaction fees', ->
+  data = snapshot()
+  data.issuer = null
+  data.distributor = null
+  result = client.quote project,wallets,data
+  assert.equal result.activation.estimatedFeesXlm,'0.00002'
+  assert.equal result.estimatedFeesXlm,'0.00006'
+  assert.equal result.addedReserveXlm,'2.5'
+  assert.equal result.issuer.shortfallXlm,'1.00003'
+  assert.equal result.issuerBalanceAtRiskXlm,'1'
+  assert.equal result.distributor.shortfallXlm,'1.50001'
+  assert.equal result.checksPassed,no
+
+# A domain collision needs human attention. A deliberately open issuer
+# has no projected permanent lock. A placeholder decision cannot pass.
+test '001 · match operations to actual choices and existing domain', ->
+  data = snapshot()
+  data.issuer.home_domain = 'different.example'
+  assert.match client.quote(project,wallets,data).fixes.join(' '),/different domain/
+  data.issuer.home_domain = project.site
+  openCoin = Object.assign {},project,{policy:'replenishable'}
+  result = client.quote openCoin,wallets,data
+  assert.deepEqual result.issuer.operations,['issue']
+  assert.equal result.issuerReserveAtRiskXlm,'0'
+  assert.equal result.issuerBalanceAtRiskXlm,'0'
+  assert.equal result.checksPassed,yes
+  openCoin.policy = 'undecided'
+  assert.equal client.quote(openCoin,wallets,data).checksPassed,no
+
+# A larger trustline is useless if the required amount cannot be encoded.
+test 'The maximum balance cannot receive one more potato', ->
+  data = snapshot()
+  line = data.distributor.balances[1]
+  line.limit = '922337203685.4775807'
+  line.balance = line.limit
+  line.buying_liabilities = '0'
+  result = client.quote project,wallets,data
+  assert.equal result.trustline.state,'overflow'
+  assert.ok not result.checksPassed
+  assert.equal result.trustline.requiredLimit,'922337203789.4775807'
+
+# Incomplete evidence is an error even when all other balances look fine.
+test 'Reject wrong network, identity, impossible balances and unreliable fees', ->
+  data = snapshot()
+  forEvery bad in [{issuer:wallets.issuer,distributor:wallets.issuer},{issuer:'secret',distributor:wallets.distributor}]
+    assert.throws (-> client.quote(project,bad,data))
+  forEvery patch in [{passphrase:Networks.PUBLIC},{issuer:undefined},{issuer:data.distributor},{distributor:data.issuer}]
+    assert.throws (-> client.quote(project,wallets,Object.assign({},data,patch)))
+  forEvery invalid in [-1,4.5,undefined,4294967296]
+    data.issuer.num_sponsored = invalid
+    assert.throws (-> client.quote(project,wallets,data)),/counter/
+  data.issuer.num_sponsored = 3
+  assert.throws (-> client.quote(project,wallets,data)),/reserves/
+  data = snapshot()
+  data.issuer.flags = null
+  assert.throws (-> client.quote(project,wallets,data)),/policy/
+  data = snapshot()
+  data.distributor.balances[1].limit = '4'
+  assert.throws (-> client.quote(project,wallets,data)),/Inconsistent/
+  data.distributor.balances[1].is_authorized = null
+  assert.throws (-> client.quote(project,wallets,data)),/Unverified/
+  data.distributor.balances.push data.distributor.balances[1]
+  assert.throws (-> client.quote(project,wallets,data)),/Duplicate/
+  forEvery invalid in ['4294967296','NaN',10,null]
+    data = snapshot()
+    data.stats.inclusionFee.p90 = invalid
+    assert.throws (-> client.quote(project,wallets,data)),/fee estimate/
+  forEvery patch in [{latestLedger:0},{latestLedger:48},{inclusionFee:null}]
+    data = snapshot()
+    Object.assign data.stats,patch
+    assert.throws (-> client.quote(project,wallets,data))
+  forEvery patch in [{sequence:0},{base_fee_in_stroops:0},{base_reserve_in_stroops:0}]
+    data = snapshot()
+    Object.assign data.ledger,patch
+    assert.throws (-> client.quote(project,wallets,data)),/out-of-sync/

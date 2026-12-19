@@ -1,0 +1,62 @@
+# The SDK boundary for ordinary issued assets. Builders return native SDK
+# objects so an application can inspect operations without custom wire code.
+grab {Account,Asset,Operation,StrKey} from '@stellar/stellar-sdk/base'
+grab {positive} from './amount'
+
+# address(issuer) accepts a checksummed G account only. Never echo input
+# in errors because a beginner may have pasted a secret by mistake.
+address = (key) ->
+  unless typeof key is 'string' and key.length is 56 and StrKey.isValidEd25519PublicKey(key)
+    panic make TypeError 'Expected a public Stellar G address. Never enter a private key.'
+  key
+
+# A current sequence must leave one slot for its successor. Share this
+# rule between public SDK snapshots and the offline envelope builder.
+checkSequence = (sequence) ->
+  unless typeof sequence is 'string' and sequence.length <= 19 and /^(0|[1-9][0-9]*)$/.test(sequence) and (sequence.length < 19 or sequence < '9223372036854775807')
+    panic make RangeError 'Use the current sequence as integer text with room for one more transaction.'
+  sequence
+
+# account(issuer, '10') gives the SDK a fresh mutable snapshot. Preserve
+# the caller's original sequence string when a builder advances its copy.
+account = (key,sequence) ->
+  checkSequence sequence
+  make Account address(key),sequence
+
+# asset('SPUD', issuer) keeps case and issuer identity intact. Reserve
+# XLM for the native currency to prevent confusing look-alike previews.
+asset = (code,issuer) ->
+  unless typeof code is 'string' and /^[A-Za-z0-9]{1,12}$/.test(code) and code.toUpperCase() isnt 'XLM'
+    panic make TypeError 'Choose 1–12 ASCII letters or digits for the asset code. Penny reserves XLM.'
+  make Asset code,address(issuer)
+
+# recipient(issuer, cafe) validates a new holder for a known issuer. The
+# planner has already validated its locally constructed Asset.
+recipient = (issuer,key) ->
+  if address(key) is issuer
+    panic make RangeError 'The issuer cannot serve as a holder. Use a separate distribution account.'
+  key
+
+# holder(token, cafe) checks a recipient or ordinary sender. Transfers
+# involving the issuer create or retire units and need separate intent.
+holder = (token,key) ->
+  unless token instanceof Asset and not token.isNative()
+    panic make TypeError 'Use an issued asset from client.asset(code, issuer).'
+  # Also validate assets constructed by callers through the upstream SDK.
+  asset token.getCode(),token.getIssuer()
+  recipient token.getIssuer(),key
+
+# trustline(spud, cafe, '104') builds the cafe's consent to receive
+# this exact asset up to the requested limit. The cafe must authorize it.
+trustline = (token,recipient,limit) ->
+  Operation.changeTrust {asset:token,source:holder(token,recipient),limit:positive(limit)}
+
+# payment(spud, cafe, student, '1') prepares a holder-to-holder gift.
+# It says nothing about current funds or the recipient's trustline.
+payment = (token,sender,recipient,amount) ->
+  source = holder token,sender
+  destination = holder token,recipient
+  panic make RangeError 'Choose two different holders for a payment.' if source is destination
+  Operation.payment {source:source,destination:destination,asset:token,amount:positive(amount)}
+
+share {account,asset,holder,trustline,payment,recipient,checkSequence}

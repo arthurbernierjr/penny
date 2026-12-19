@@ -1,0 +1,102 @@
+# One explicit testnet step at a time. The caller supplies a wallet
+# adapter, never a private key. Read the saved draft and the latest
+# public accounts independently of any wallet-provided transaction.
+grab {Networks,TransactionBuilder} from '@stellar/stellar-sdk/base'
+grab {load} from './storage'
+grab {sandbox,readProject} from './project'
+grab {walletPair} from './wallets'
+grab {checkRelease} from './release'
+grab {verifySite} from './inspect'
+grab {history,record,checksum} from './journal'
+grab {recover,verifySigned,sendOnce,outcome} from './settlement'
+
+# A testnet proposal lives for five minutes. Rebuild the exact first
+# phase only. The Phase 5 envelopes keep their expired time bounds.
+prepare = (folder,pair,log,expires,request) ->
+  coin = readProject load(folder)
+  wallets = walletPair coin,pair
+  if [wallets.issuer,wallets.distributor].some((key) -> key in [sandbox.issuer,sandbox.distributor])
+    panic make Error 'Never sign with example accounts. Supply your own public testnet addresses.'
+  identity = checksum {coin:coin,wallets:wallets}
+  if log.last and log.last.identity isnt identity
+    panic make Error 'This launch already belongs to a different draft or account pair. Check penny recover.'
+  report = waitForIt checkRelease(coin,wallets,null,request)
+  step = report.transactions[0]
+  costs = report.costs
+  if not step or costs.issuer.shortfallXlm isnt '0' or costs.distributor.shortfallXlm isnt '0'
+    panic make Error 'Resolve account, reserve or policy holds in penny consequences before signing.'
+  if log.phases.includes(step.phase)
+    panic make Error 'This step was already confirmed. Wait for current ledger data and investigate any changes.'
+  if step.phase is 'domain' and not costs.checksPassed
+    panic make Error 'Review the existing home domain before trying to replace it.'
+  if step.phase is 'issue'
+    if costs.lockRequested
+      unless coin.site and report.controls.sac.state is 'issuer' and not report.controls.concerns.length
+        panic make Error 'Permanent lock held. Verify domain, issuer powers and contract administrator first.'
+      binding = waitForIt verifySite(folder,coin,wallets.issuer,request)
+      unless binding.linked
+        panic make Error 'The issuer and website must point to each other before a lock.'
+  original = TransactionBuilder.fromXDR step.xdr,Networks.TESTNET
+  tx = TransactionBuilder.cloneFrom(original,{timebounds:{minTime:0,maxTime:expires}}).build()
+  {
+    network:'testnet'
+    passphrase:Networks.TESTNET
+    identity:identity
+    previous:checksum(log.last)
+    code:coin.code
+    issuer:wallets.issuer
+    distributor:wallets.distributor
+    phase:step.phase
+    source:step.source
+    sequence:step.sequence
+    feeStroops:step.feeStroops
+    operations:step.operations
+    expires:expires
+    digest:Buffer.from(tx.hash()).toString('hex')
+    xdr:tx.toXDR()
+    lockRiskXlm:costs.issuerBalanceAtRiskXlm
+    warnings:report.holds
+  }
+
+# Keep the reviewed values private from mutable adapter arguments.
+# A rejection at review time never opens the signing device. Once a
+# wallet has seen signable bytes we conservatively protect that slot.
+signNext = (folder,wallets,adapter,request = globalThis.fetch) ->
+  log = history folder
+  if log.last and (log.result?.status isnt 'confirmed' or log.last.phase is 'issue')
+    return waitForIt recover(folder,request)
+  pair = {issuer:wallets.issuer,distributor:wallets.distributor}
+  build = (expires) -> prepare folder,pair,log,expires,request
+  waitForIt execute(folder,log,build,adapter,request)
+
+# Use the same reservation, signature checks and pre-send revalidation
+# for an independent treasury gift. Only Penny selects the step builder.
+execute = (folder,log,build,adapter,request) ->
+  expires = Math.floor(Date.now() / 1000) + 300
+  entry = waitForIt build(expires)
+  review = structuredClone entry
+  delete review.xdr
+  choice = waitForIt adapter.review(review)
+  unless choice is entry.digest
+    return outcome entry,'declined',null,'review'
+  if Date.now() >= expires * 1000
+    panic make Error 'Review expired before wallet handoff. Start with a fresh quote.'
+  record log.root,String(log.number + 1) + '.request',entry
+  attempt
+    signed = waitForIt adapter.sign(structuredClone(entry))
+    unless verifySigned(entry,signed)
+      return outcome entry,'held',null,'signature'
+    confirmation = waitForIt adapter.submit(structuredClone(entry))
+    unless confirmation is entry.digest
+      return outcome entry,'held',null,'declined'
+    refreshed = waitForIt build(expires)
+    if Date.now() >= expires * 1000 or checksum(refreshed) isnt checksum(entry)
+      return outcome entry,'held',null,'stale'
+  onFail error
+    return outcome entry,'held',null,'handoff'
+  # A crash before this boundary cannot have sent through Penny. A crash
+  # just after it is ambiguous and must be reconciled by the recorded hash.
+  record log.root,String(log.number + 1) + '.dispatch',{digest:entry.digest}
+  waitForIt sendOnce(folder,entry,signed,request)
+
+share {signNext,execute}

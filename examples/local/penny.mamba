@@ -1,0 +1,11 @@
+# Public Penny draft. Keep wallet keys out of this file.
+coin =
+  name: 'Works on My Machine'
+  code: 'LOCAL'
+  issue: '127'
+  policy: 'limited-edition'
+  allocation: 'Laptop repair fund'
+  image: 'art/local.png'
+  story: 'story.md'
+  site: 'local.example'
+share coin

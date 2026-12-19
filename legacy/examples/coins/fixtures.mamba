@@ -1,0 +1,27 @@
+# Assemble fictional records, never transaction data. Each row gives raw
+# evidence followed by two expected answers. Only the test reads the answers.
+# Overrides represent a changed observation, never a changed public claim.
+contracts =
+  direct: {reviewed:yes,issuance:'constructor-only',upgradeable:no}
+  proxy: {reviewed:yes,issuance:'constructor-only',upgradeable:yes}
+  minter: {reviewed:yes,issuance:'mintable',upgradeable:no}
+  opaque: {reviewed:no}
+
+# Build a stable classroom identity from each title. Duplicate symbols are
+# intentional. A second mint named SPUD is still a different asset.
+card = (name,network,units,decimals,raw,evidence,supply,issuance,changes) ->
+  asset = 'demo:' + name.toLowerCase().replace(/[^a-z0-9]+/g,'-')
+  claim = {network,asset,units,decimals}
+  facts = Object.assign {network,asset,decimals,raw},evidence,changes
+  {name,claim,facts,expected:{supply,issuance}}
+
+# A null authority means revocation in this model. Undefined means the
+# observer did not report that field. Both leave the numeric amount alone.
+spl = (name,units,decimals,raw,mintAuthority,supply,issuance,changes) ->
+  card name,'solana-devnet',units,decimals,raw,{program:'spl-original',mintAuthority},supply,issuance,changes
+
+# Reference the contract review by recipe, independent of the numeric claim.
+evm = (name,units,decimals,raw,recipe,supply,issuance,changes) ->
+  card name,'base-sepolia',units,decimals,raw,contracts[recipe],supply,issuance,changes
+
+share {spl,evm}

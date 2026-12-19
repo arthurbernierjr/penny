@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240">
+<title>One More Tab</title>
+<g stroke="#251928" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
+<circle cx="120" cy="125" r="108" fill="#5d42a6"/>
+<circle cx="120" cy="116" r="106" fill="#ccbcff"/>
+<circle cx="120" cy="116" r="95" stroke="#5d42a6" stroke-width="3.5" stroke-dasharray="1 8.948" fill="none"/>
+<rect x="48" y="59" width="125" height="97" rx="10" fill="#7055ca"/><rect x="60" y="75" width="125" height="94" rx="10" fill="#ffee87"/><rect x="72" y="89" width="125" height="94" rx="10" fill="#fff"/><path d="M72 110H197M85 100h1m9 0h1m9 0h1"/><path d="M111 141h11l15-13v39l-15-13h-11Z" fill="#8563ed"/><path d="M150 137q9 10 0 20m11-28q15 18 0 36"/>
+</g></svg>

@@ -1,0 +1,11 @@
+# Public Penny draft. Keep wallet keys out of this file.
+coin =
+  name: 'The Missing Semicolon'
+  code: 'SEMI'
+  issue: '1'
+  policy: 'limited-edition'
+  allocation: 'Punctuation desk'
+  image: 'art/semi.png'
+  story: 'story.md'
+  site: 'semi.example'
+share coin

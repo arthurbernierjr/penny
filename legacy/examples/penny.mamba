@@ -1,0 +1,8 @@
+# Change 104 to 24 for a second round. The offline mint stays unchanged.
+claim =
+  network: 'solana-devnet'
+  asset: 'demo:emotional-support-potato-a'
+  units: '104'
+  decimals: 2
+
+share claim

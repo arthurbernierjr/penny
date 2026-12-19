@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240">
+<title>The Good Charger</title>
+<g stroke="#251928" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
+<circle cx="120" cy="125" r="108" fill="#447016"/>
+<circle cx="120" cy="116" r="106" fill="#d9fa75"/>
+<circle cx="120" cy="116" r="95" stroke="#447016" stroke-width="3.5" stroke-dasharray="1 8.948" fill="none"/>
+<path d="M78 100V67m37 33V67M96 148v16c0 37 73 30 73-14v-25" stroke-width="10" fill="none"/><path d="M61 93h70v22q0 34-35 34t-35-34Z" fill="#fff"/><path d="M177 51 143 99h20l-6 27 36-49h-21Z" fill="#ffbd36"/>
+</g></svg>

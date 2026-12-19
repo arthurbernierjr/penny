@@ -1,0 +1,11 @@
+# Public Penny draft. Keep wallet keys out of this file.
+coin =
+  name: 'Auntie’s Wi-Fi'
+  code: 'AUNTIE'
+  issue: '12'
+  policy: 'replenishable'
+  allocation: 'Kitchen table fund'
+  image: 'art/auntie.png'
+  story: 'story.md'
+  site: 'auntie.example'
+share coin

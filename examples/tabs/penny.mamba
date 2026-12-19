@@ -1,0 +1,11 @@
+# Public Penny draft. Keep wallet keys out of this file.
+coin =
+  name: 'One More Tab'
+  code: 'TABS'
+  issue: '84'
+  policy: 'replenishable'
+  allocation: 'Browser rescue desk'
+  image: 'art/tabs.png'
+  story: 'story.md'
+  site: 'tabs.example'
+share coin

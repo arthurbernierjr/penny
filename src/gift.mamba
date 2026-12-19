@@ -1,0 +1,89 @@
+# A single separately approved gift follows a confirmed initial issue.
+# It has a separate durable slot. Reopening the launch always returns
+# the issuance receipt, even while a treasury transfer is unresolved.
+grab {Networks,TransactionBuilder} from '@stellar/stellar-sdk/base'
+grab {asset,account,payment} from './classic'
+grab {toBaseUnits,positiveUnits} from './amount'
+grab {load} from './storage'
+grab {readProject} from './project'
+grab {walletSnapshot} from './testnet'
+grab {costBasis,inspectAccount} from './wallets'
+grab {checksum,history} from './journal'
+grab {describe} from './release'
+grab {recover} from './settlement'
+grab {execute} from './signing'
+
+# Resolve only the trustline for the exact issuer. Both sides need full
+# payment authorization. Open offers can tie up funds or receiving room.
+lineFor = (wallet,issue) ->
+  lines = wallet.lines.filter (row) -> row.asset_code is issue.code and row.asset_issuer is issue.issuer
+  unless lines.length is 1 and lines[0].is_authorized is yes
+    panic make Error 'Both holders need an authorized trustline for this issuer and asset.'
+  lines[0]
+
+# Use the treasury sequence and fee budget, never the now locked issuer.
+# Rebuild after wallet handoff to detect changed balances or capacity.
+giftStep = (folder,issue,recipient,amount,expires,request) ->
+  coin = readProject load(folder)
+  pair = {issuer:issue.issuer,distributor:issue.distributor}
+  unless checksum({coin:coin,wallets:pair}) is issue.identity
+    panic make Error 'Open the original issue draft before planning a gift.'
+  token = asset issue.code,issue.issuer
+  op = payment token,issue.distributor,recipient,amount
+  units = BigInt positiveUnits(amount)
+  if units > BigInt(positiveUnits(coin.issue))
+    panic make Error 'This gift exceeds the original batch.'
+  # Fetch two public rows on one ledger. These are the two holders.
+  snapshot = waitForIt walletSnapshot(coin,{issuer:issue.distributor,distributor:recipient},request)
+  basis = costBasis snapshot
+  payer = inspectAccount snapshot.issuer,issue.distributor,basis.reserve
+  target = inspectAccount snapshot.distributor,recipient,basis.reserve
+  sender = lineFor payer,issue
+  receiver = lineFor target,issue
+  if payer.balance < payer.minimum + payer.selling + basis.rate
+    panic make Error 'Treasury XLM cannot cover this fee and the reserve.'
+  if BigInt(toBaseUnits(sender.balance)) < BigInt(toBaseUnits(sender.selling_liabilities)) + units
+    panic make Error 'Treasury has insufficient spendable tokens.'
+  if BigInt(toBaseUnits(receiver.balance)) + BigInt(toBaseUnits(receiver.buying_liabilities)) + units > BigInt(toBaseUnits(receiver.limit))
+    panic make Error 'Recipient needs more receiving room.'
+  source = account issue.distributor,snapshot.issuer.sequence
+  builder = make TransactionBuilder source,{networkPassphrase:Networks.TESTNET,fee:String(basis.rate),timebounds:{minTime:0,maxTime:expires}}
+  encoded = builder.addOperation(op).build().toXDR()
+  tx = TransactionBuilder.fromXDR encoded,Networks.TESTNET
+  {
+    network:'testnet'
+    passphrase:Networks.TESTNET
+    previous:checksum(null)
+    issueDigest:issue.digest
+    issuer:issue.issuer
+    distributor:issue.distributor
+    code:issue.code
+    phase:'gift'
+    source:tx.source
+    sequence:tx.sequence
+    feeStroops:tx.fee
+    operations:[describe(tx.operations[0],tx.source)]
+    expires:expires
+    digest:Buffer.from(tx.hash()).toString('hex')
+    xdr:encoded
+    warnings:['This transfers existing tokens. The original issue will stay closed.']
+  }
+
+# give accepts exactly one intention for this release. A repeated call
+# can only recover its existing gift and cannot create a new payment.
+give = (folder,recipient,amount,adapter,request = globalThis.fetch) ->
+  launch = history folder
+  unless launch.last?.phase is 'issue' and launch.result?.status is 'confirmed'
+    panic make Error 'Recover a confirmed issue in this project before giving tokens.'
+  log = history folder,yes
+  if log.last
+    unless log.last.issueDigest is launch.last.digest
+      panic make Error 'This gift belongs to another issue.'
+    op = log.last.operations[0]
+    unless op.destination is recipient and toBaseUnits(op.amount) is positiveUnits(amount)
+      panic make Error 'A different gift is already reserved. Check penny recover-gift before proceeding.'
+    return waitForIt recover(folder,request,yes)
+  build = (expires) -> giftStep folder,launch.last,recipient,amount,expires,request
+  waitForIt execute(folder,log,build,adapter,request)
+
+share {give}

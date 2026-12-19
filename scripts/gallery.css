@@ -1,0 +1,45 @@
+/* Print-style cards. Use the same local typefaces as each coin. */
+@font-face{font-family:Fraunces;src:url(/penny/display.woff2);font-weight:100 900}
+@font-face{font-family:DM;src:url(/penny/body.woff2);font-weight:100 900}
+*{box-sizing:border-box}
+body{margin:0;background:#1d1921;color:#fff4db;font:500 18px/1.45 DM,sans-serif}
+main{width:min(90%,1150px);margin:auto;padding-bottom:50px}
+header,.heading,.meta{display:flex;align-items:center;justify-content:space-between;gap:20px}
+header{padding:20px 0;border-bottom:1px solid #ffffff38}
+header strong{font:800 32px Fraunces,serif;color:#ffda80}
+.tag,header span,.meta{font:700 13px/1.5 monospace;letter-spacing:.08em;text-transform:uppercase}
+header span{text-align:right}
+.heading{padding:42px 0 32px;align-items:end}
+.tag{color:#ffda80}
+h1,h2,p{margin:0}
+h1,h2{font:820 clamp(48px,6.2vw,88px)/1.04 Fraunces,serif;letter-spacing:-.022em}
+h1{margin-top:9px;word-spacing:.045em}
+.note{max-width:325px;color:#e2d8d2;font-size:17px}
+.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-bottom:32px}
+.card{background:#a8f2d0;text-decoration:none;color:#201624;padding:22px;border-radius:20px;display:flex;flex-direction:column;align-items:center;text-align:center}
+.card:nth-child(2){background:#cfc0ff}.card:nth-child(3){background:#ffb09e}.card:nth-child(4){background:#96cdff}.card:nth-child(5){background:#ffbdd4}.card:nth-child(6){background:#d8f887}.card:nth-child(7){background:#8ce5de}.card:nth-child(8){background:#efb9ff}.card:nth-child(9){background:#ffc681}
+.meta{width:100%;margin:0 0 4px}
+.meta strong{border:1px solid;padding:3px 10px;border-radius:30px}
+img{width:clamp(124px,12vw,160px);height:auto;filter:drop-shadow(0 9px 0 #21172417);transform:rotate(-8deg);margin:0 0 16px}
+.card:nth-child(even) img{transform:rotate(8deg)}
+h2{font-size:clamp(25px,2.45vw,35px);text-wrap:balance;min-height:2.1em;display:grid;align-items:center}
+.card:is(:focus-within,:hover){outline:3px solid white;outline-offset:3px}
+@media(prefers-reduced-motion:no-preference){img{transition:transform .24s}.card:is(:focus-within,:hover) img{transform:translateY(-5px) rotate(0)}}
+@media(max-width:900px){.heading{display:block}.note{max-width:520px;margin-top:14px}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:580px){.cards{grid-template-columns:1fr}.heading{padding:30px 0}.tag,header span{font-size:11px}header strong{white-space:nowrap}h2{min-height:auto}}
+
+.strip,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.strip{border-top:1px solid #ffffff38;padding:16px 0 25px;gap:8px 24px;font-size:16px;color:#f1dfce}
+.strip strong{color:#ffda80}
+.card:first-child{grid-column:1/-1;display:grid;grid-template-columns:32% 1fr;background:#ffdb81}
+.card:first-child .meta{grid-column:1/-1}
+.card:first-child img{width:min(82%,240px);justify-self:center}
+.card:first-child h2{min-height:0;font-size:clamp(32px,4.6vw,64px)}
+.card:first-child .copy{align-items:start;text-align:left}
+.copy{display:flex;align-items:center;flex-direction:column;flex:1}
+.copy p{font-size:17px;max-width:32ch;margin:12px 0 22px}
+.actions{margin-top:auto;justify-content:center;gap:8px}
+.actions a{padding:8px 14px;color:inherit;border:1px solid;border-radius:30px;text-decoration:none;font-size:15px;font-weight:800}
+.actions a:first-child,.actions a:hover{color:white;background:#211724;border-color:#211724}
+.actions a:focus-visible{outline:3px dashed #211724;outline-offset:3px}
+@media(max-width:580px){.card:first-child{display:flex}.card:first-child .copy{text-align:center;align-items:center}.card:first-child img{width:135px}.strip{font-size:14px}.actions a{padding:7px 10px}}

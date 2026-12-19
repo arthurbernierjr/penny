@@ -1,0 +1,141 @@
+# The Kofu receipt is a local teaching view. Build fresh fictional inputs
+# here so callers cannot accidentally publish a real wallet report.
+grab {Komponent} from '@codecomeup/kofu'
+grab {render} from '@codecomeup/kofu/core/render'
+grab {main,div,p,span,strong,a,h1,h2,img,header,footer,section,code,label,input} from '@codecomeup/kofu/view'
+grab {join} from 'node:path'
+grab {readFileSync} from 'node:fs'
+grab {exampleRelease,previewRelease} from './release'
+grab {effect,titles} from './release-ui'
+grab {site} from './site'
+
+# Keep a fee and a refundable balance requirement visually distinct.
+metric = (label,value,detail) ->
+  div '.metric', ->
+    span '.kicker',label
+    strong value
+    p detail
+
+# Show the reason for each change first. Make the exact decoded values
+# and transaction fingerprints available lower down for a second pass.
+rationale = (step,report) ->
+  if step.phase is 'setup'
+    return 'The treasury agrees to hold this asset. The limit applies to one wallet. It says nothing about total supply.'
+  if step.phase is 'domain'
+    return 'Set ' + report.domain + ' on the issuer account. The website still needs to name the same issuer.'
+  if step.phase is 'issue'
+    text = 'The issuer creates ' + report.costs.issue + ' ' + report.costs.code + ' by paying the treasury.'
+    if report.costs.lockRequested
+      return text + ' In this transaction the master key also loses its vote. Both changes succeed together or both fail.'
+    return text + ' Authorized signers could issue more later.'
+  'A separate payment would leave ' + report.later.remaining + ' ' + report.costs.code + ' from this batch in the treasury. Check the recipient’s trustline first.'
+
+# This is a local exercise, never a wallet surface. Three radio choices
+# let readers compare outcomes without sending a request or a signature.
+recoveryLesson = (costs) ->
+  section '#recovery', ->
+    div '.outage', ->
+      p '.kicker','Practice   /   Lost connection'
+      h2 'Did the tokens arrive?'
+      p 'Imagine you signed an issue of ' + costs.issue + ' ' + costs.code + '. The screen goes blank before you see a receipt. Open the original project in a second terminal and run'
+      code '$ penny recover'
+      p 'Penny checks the saved transaction hash. It never sends another payment during recovery.'
+    div '.outcomes', ->
+      p '.kicker','Try a ledger response'
+      div '.switches', ->
+        label ->
+          input {type:'radio',name:'result',value:'held',checked:yes}
+          span 'Missing'
+        label ->
+          input {type:'radio',name:'result',value:'confirmed'}
+          span 'Confirmed'
+        label ->
+          input {type:'radio',name:'result',value:'failed'}
+          span 'Failed'
+      div '.held', ->
+        strong 'Keep the request on hold.'
+        p 'An empty lookup could mean the ledger is still catching up. It could also be too old for this provider. Keep the hash and check again. A second issue could double the batch.'
+      div '.confirmed', ->
+        strong 'Keep the receipt.'
+        p 'The ledger recorded this exact issue. Penny saves the ledger number and closes the issue step. Check the treasury balance separately before planning a gift.'
+      div '.failed', ->
+        strong 'Stop and inspect the account.'
+        p 'The issue failed on the ledger. Fees may have been charged and the sequence may have advanced. Check both before deciding what to do next.'
+      span '.kicker','Simulation only   /   No wallet connected'
+
+# Report only the options present in the rehearsal. No approval button
+# exists here. The CLI owns the decision to reject or close the quote.
+blueprint Receipt inheritsFrom Komponent
+  present: ->
+    report = @props.report
+    {costs,controls,later} = report
+    main '#review', ->
+      header ->
+        strong '✦  Penny'
+        span '.kicker','Testnet  /  Fictional accounts'
+      section '.cover', ->
+        div ->
+          p '.kicker','Release rehearsal    /    ' + costs.code
+          h1 report.name
+          p '.intro','Follow the tokens, check the costs and see who could still issue more. Nothing here has been signed or sent.'
+        img {src:'/penny/coin.png',alt:'',width:960,height:960}
+      section '.numbers', ->
+        metric 'Proposed issue',costs.issue + ' ' + costs.code,costs.allocation or 'Treasury'
+        metric 'Release fees',costs.estimatedFeesXlm + ' XLM','Estimated for the launch steps only.'
+        metric 'Extra reserve',costs.addedReserveXlm + ' XLM','Held while the trustline stays open.'
+      section '.spread', ->
+        div ->
+          h2 'Follow the batch'
+          unless report.transactions.length
+            p 'Choose a supply policy in penny.mamba to see the steps.'
+          forEvery step,i in report.transactions
+            div '.step', ->
+              span '.num',String(i + 1)
+              div ->
+                strong titles[step.phase]
+                p rationale(step,report)
+                a '.kicker',{href:'#tx-' + i},step.feeStroops + ' stroops  ↘'
+        div '.warning', ->
+          span '.kicker','Fixed supply unverified'
+          h2 'Could someone issue more?'
+          if costs.lockRequested
+            p 'Disabling a master key can be permanent. If nobody can act for the issuer, ' + costs.issuerBalanceAtRiskXlm + ' XLM could become inaccessible and the home domain could be stuck.'
+          otherwise
+            p 'This preview contains no issuer lock.'
+          p 'Check two places. Another signer might still control the account. A separate contract administrator might also mint more tokens.'
+          p 'In this example the issuer is the administrator and has no other signers. These are assumptions. The existing supply is unknown.'
+          a {href:'#evidence'},'Inspect the evidence ↓'
+      recoveryLesson costs
+      section '#evidence', ->
+        p '.kicker','Unsigned   /   Expired   /   Testnet'
+        h2 'Read the fine print'
+        forEvery reason in report.holds
+          p '.hold',reason
+        p 'Example issuer and contract administrator'
+        code costs.issuer.address
+        p 'Stellar Asset Contract'
+        code controls.sac.contract
+        forEvery step,i in report.transactions
+          div '.proof',{id:'tx-' + i}, ->
+            strong titles[step.phase]
+            forEvery op in step.operations
+              p effect(op)
+            p '.kicker','Payer   /   sequence ' + step.sequence + '   /   ' + step.feeStroops + ' stroops'
+            code step.source
+            p '.kicker','Transaction hash'
+            code step.digest
+      footer ->
+        span 'Made with Penny & Kofu'
+        a {href:'#review'},'Back to top ↑'
+
+# Reuse the validated artwork and bundled fonts. The public website
+# exporter is separate and never includes this receipt or its styles.
+sampleReceipt = (folder,project) ->
+  {pair,snapshot,gift} = exampleRelease project
+  report = previewRelease project,pair,snapshot,gift
+  bundle = site folder,project
+  bundle.files['penny/site.css'] = readFileSync join(__dirname,'receipt.css')
+  bundle.files['index.html'] = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Penny · Release rehearsal</title><link rel="icon" href="/penny/coin.png"><link rel="stylesheet" href="/penny/site.css"></head><body>' + render(Receipt,{report:report}) + '</body></html>'
+  bundle
+
+share {sampleReceipt}

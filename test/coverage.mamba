@@ -1,0 +1,18 @@
+# Check the coverage denominator. Run in an isolated test process and
+# inspect the public import graph before any test can load extra helpers.
+grab {readdirSync} from 'node:fs'
+grab {resolve} from 'node:path'
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+
+# Check both the SDK and executable entry points for unreachable output.
+# Stale output and forgotten source files both fail this contract.
+test 'All compiled Penny modules participate in the measured entry point', ->
+  sources = readdirSync('src',{recursive:yes}).filter((file) -> file.endsWith('.mamba'))
+  expected = sources.map((file) -> file.replace(/\.mamba$/,'.js')).sort()
+  built = readdirSync('dist',{recursive:yes}).filter((file) -> file.endsWith('.js')).sort()
+  assert.deepEqual built,expected
+  require '..'
+  require '../dist/cli'
+  forEvery file in expected
+    assert.ok require.cache[resolve('dist',file)],file

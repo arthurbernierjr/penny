@@ -1,0 +1,39 @@
+# Decode a small, literal penny.mamba lesson file. Like Earvin's manifests,
+# it is parsed as data. A claim must never run as a configuration script.
+# Keep the compiler lazy for consumers using only amount conversions.
+grab {review} from './review'
+
+# readClaim(text) accepts exactly one assignment plus one matching share.
+# The grammar provides the syntax tree. The allowlist below rejects calls,
+# duplicate keys, expressions, unrelated statements and implicit defaults.
+readClaim = (source) ->
+  unless typeof source is 'string' and Buffer.byteLength(source) <= 4096
+    panic make TypeError 'Provide up to 4096 bytes of MambaScript claim text.'
+  {parse} = require 'mambascript'
+  attempt
+    tree = parse source,optimise:no,raw:yes,typeCheck:'off',parser:'fast'
+  onFail error
+    panic make SyntaxError 'Cannot parse penny.mamba. Check quotes and indentation.'
+  lines = tree.body?.statements orElse []
+  unless lines.length is 2
+    panic make SyntaxError 'Expected one claim assignment followed by share claim.'
+  [first,last] = lines
+  unless first.className is 'AssignOp' and first.assignee.className is 'Identifier' and first.assignee.data is 'claim' and first.expression.className is 'ObjectInitialiser'
+    panic make SyntaxError 'Assign a literal object to claim.'
+  unless last.className is 'Share' and not last.source and last.expression.className is 'Identifier' and last.expression.data is 'claim'
+    panic make SyntaxError 'End with share claim.'
+  claim = {}
+  forEvery field in first.expression.members
+    unless field.className is 'ObjectInitialiserMember' and field.key.className is 'Identifier'
+      panic make SyntaxError 'Use simple field names.'
+    key = field.key.data
+    unless key in ['asset','network','decimals','units'] and not Object.hasOwn(claim,key)
+      panic make SyntaxError 'Unknown or duplicate claim field.'
+    expected = if key is 'decimals' then 'Int' otherwise 'String'
+    unless field.expression.className is expected
+      panic make SyntaxError 'Use quoted strings and a literal integer for decimals.'
+    claim[key] = field.expression.data
+  review claim,null
+  claim
+
+share {readClaim}

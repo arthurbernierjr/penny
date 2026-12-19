@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+.penny/
+.env
+.env.*
+secrets.mamba
+*.pem
+*.key
+*.log
+*.tgz
+*.keys

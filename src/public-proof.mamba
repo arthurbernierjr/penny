@@ -1,0 +1,95 @@
+# Evidence for a single treasury-first opening. This module has no wallet
+# or submission method. A transport acknowledgement cannot reach the site.
+grab {Networks,Keypair,TransactionBuilder,xdr} from '@stellar/stellar-sdk/base'
+grab {readState} from './public-read'
+grab {authority,outstanding} from './audit'
+grab {signing} from './controls'
+grab {toBaseUnits,fromBaseUnits} from './amount'
+grab {inspect,construct} from './public-wire'
+
+# The only permitted signature is the dedicated issuer's over the exact
+# reviewed public-network hash. Rebuild the body before accepting a match.
+checkEnvelope = (entry,encoded) ->
+  attempt
+    {intent,digest} = entry
+    unless typeof encoded is 'string' and encoded.length <= 8192
+      return no
+    tx = TransactionBuilder.fromXDR encoded,Networks.PUBLIC
+    key = Keypair.fromPublicKey intent.issuer
+    sig = tx.signatures[0]
+    unsigned = construct intent
+    return tx.toXDR() is encoded and tx.signatures.length is 1 and inspect(unsigned,intent) is digest and Buffer.from(tx.hash()).toString('hex') is digest and Buffer.from(sig.hint.value).equals(key.signatureHint()) and key.verify(tx.hash(),sig.signature.value)
+  onFail error
+    no
+
+# Check current supply independently of the opening payment. A gift,
+# unexpected signer or altered administrator calls for manual inspection.
+openingState = (entry,state) ->
+  {intent,terms,digest} = entry
+  {issuer,treasury,rows,ops,token,storage,contract,key,ledger} = state
+  locked = intent.policy is 'limited-edition'
+  signer = signing issuer
+  unless issuer.account_id is terms.issuer and issuer.home_domain is terms.domain and signer and signer.master is Number(not locked) and not signer.alternate.length and signer.thresholds.every((n) -> if locked then n is 1 otherwise n <= 1) and issuer.flags.auth_required is no and issuer.flags.auth_revocable is no and issuer.flags.auth_clawback_enabled is no
+    panic make Error 'Unexpected issuer controls.'
+  item = storage.entries[0]
+  unless storage.entries.length is 1 and item.key is key and item.lastModifiedLedgerSeq <= ledger.sequence and authority(xdr.LedgerEntryData.fromXDR(item.xdr,'base64').contractData,contract) is terms.issuer
+    panic make Error 'Unexpected contract administrator.'
+  amount = BigInt toBaseUnits(intent.issue)
+  lines = treasury.balances.filter (line) -> line.asset_code is intent.code and line.asset_issuer is terms.issuer
+  unless rows.length is 1 and outstanding(rows[0],token,contract) is amount and treasury.account_id is terms.distributor and lines.length is 1 and lines[0].is_authorized is yes and BigInt(toBaseUnits(lines[0].balance)) is amount
+    panic make Error 'Check supply and allocation.'
+  tail = if locked then ['payment','set_options'] otherwise ['payment']
+  # Later trustlines can follow a valid opening. Locate the original
+  # hash in the ascending history, never assume that it is still last.
+  start = ops.findIndex (op) -> op.transaction_hash is digest
+  prefix = ops.slice 0,start
+  unless start > 0 and prefix[0].type is 'create_account' and prefix[0].account is terms.issuer and prefix.slice(1).every((op) -> op.type in ['change_trust','set_options']) and tail.every((kind,i) -> ops[start + i]?.transaction_hash is digest and ops[start + i].type is kind)
+    panic make Error 'Cannot identify the first issuance.'
+  locked
+
+# Recheck the historical payment even after the treasury moves funds.
+# Inclusion attests to a single payment. It cannot attest to today's supply.
+inclusion = (entry,adapters,through) ->
+  {request,rpc} = adapters
+  {intent,digest} = entry
+  url = 'https://horizon.stellar.org/transactions/' + digest
+  [reply,result] = waitForIt Promise.all [request(url,{signal:AbortSignal.timeout(8000),redirect:'error'}),rpc('getTransaction',{hash:digest})]
+  tx = waitForIt reply.json()
+  unless reply.ok and tx.successful is yes and tx.hash is digest and result.status is 'SUCCESS' and result.txHash is digest and Number.isSafeInteger(tx.ledger) and tx.ledger > entry.before and tx.ledger <= through and result.ledger is tx.ledger and result.envelopeXdr is tx.envelope_xdr and checkEnvelope(entry,tx.envelope_xdr)
+    panic make Error 'Unknown inclusion.'
+  # Require both providers to return the same successful classic result.
+  # Compare the actual fee inside it with the separately reported charge.
+  evidence = xdr.TransactionResult.fromXdr result.resultXdr,'base64'
+  charge = String tx.fee_charged
+  fee = fromBaseUnits charge
+  expected = if intent.policy is 'limited-edition' then ['payment','setOptions'] otherwise ['payment']
+  results = evidence.result.value
+  unless result.resultXdr is tx.result_xdr and evidence.result.type is 'txSuccess' and results.length is expected.length and expected.every((kind,i) -> results[i].type is 'opInner' and results[i].value.type is kind and results[i].value.value.type is kind + 'Success') and String(evidence.feeCharged) is charge and BigInt(charge) > BigInt(0) and BigInt(charge) <= BigInt(intent.rate) * BigInt(expected.length)
+    panic make Error 'Unexpected transaction charge.'
+  {ledger:tx.ledger,fee:fee}
+
+# Ask two readers for the original hash. A missing or failed transaction,
+# mixed ledgers or a changed allocation never permits a second payment.
+proveOpening = (entry,adapters) ->
+  {digest,terms,intent,project} = entry
+  state = waitForIt readState(project,terms,null,adapters,yes)
+  {ledger,fee} = waitForIt inclusion(entry,adapters,state.ledger.sequence)
+  locked = openingState entry,state
+  {
+    network:'mainnet'
+    revision:terms.revision
+    domain:terms.domain
+    code:intent.code
+    issue:intent.issue
+    issuer:terms.issuer
+    treasury:terms.distributor
+    transaction:digest
+    ledger:ledger
+    checkedAtLedger:state.ledger.sequence
+    feeXlm:fee
+    locked:locked
+    contract:state.contract
+    administrator:terms.issuer
+  }
+
+share {checkEnvelope,proveOpening,inclusion}

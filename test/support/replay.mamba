@@ -1,0 +1,30 @@
+# Fetch-compatible responses for tests and the offline audit benchmark.
+# Only the public ledger fields used by the verifier are in the fixture.
+grab assert from 'node:assert/strict'
+grab {Networks} from '@stellar/stellar-sdk/base'
+proof = require '../../examples/spud/testnet.json'
+fixture = require './spud-ledger.json'
+
+# Each request returns ordinary public Horizon or RPC JSON. Check that
+# only the two expected read methods reach the RPC provider.
+provider = (data) ->
+  (url,options) ->
+    body = {network_passphrase:Networks.TESTNET}
+    if options.body
+      {method,params} = JSON.parse options.body
+      if method is 'getNetwork'
+        body = {result:{passphrase:data.network or Networks.TESTNET}}
+      otherwise
+        assert.equal method,'getLedgerEntries'
+        assert.deepEqual params.keys,fixture.snapshot.entries.map((entry) -> entry.key)
+        body = {result:data.snapshot}
+    otherwise if url.includes('/assets?')
+      body = {_embedded:{records:[data.asset]}}
+    otherwise if url.endsWith(proof.issueHash)
+      body = data.issue
+    otherwise if url.endsWith(proof.giftHash)
+      body = data.gift
+    make Response JSON.stringify(body),{headers:{'latest-ledger':String(data.supplyLedger or data.snapshot?.latestLedger)}}
+
+
+share {provider,fixture}

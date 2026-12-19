@@ -1,0 +1,80 @@
+# Offline issuer-payment preview. A fixed time window that ended in 1970
+# keeps practice envelopes unusable today. No secret, network client or
+# mutable wallet is accepted. Rebuilding the same plan yields the same XDR.
+grab {Networks,TransactionBuilder,Transaction,xdr,decodeAddressToMuxedAccount} from '@stellar/stellar-sdk/base'
+grab {asset,recipient,checkSequence} from './classic'
+grab {positiveUnits,toBaseUnits} from './amount'
+
+coinKeys = ['name','code','issue']
+walletKeys = ['issuer','distributor','sequence']
+draftKeys = ['network','xdr','digest']
+
+# fields(coin, ['name','code','issue']) rejects typos and unsupported
+# promises such as a supply lock, rather than silently omitting them.
+fields = (record,keys) ->
+  unless record and typeof record is 'object' and Reflect.ownKeys(record).length is keys.length and keys.every((key) -> Object.hasOwn(record,key) and Object.hasOwn(Object.getOwnPropertyDescriptor(record,key),'value'))
+    panic make TypeError 'Expected exactly these fields: ' + keys.join(', ')
+
+# plan(coin, accounts) builds one *proposed* initial payment. The name is
+# editorial metadata, outside the Stellar transaction and its hash.
+plan = (coin,accounts) ->
+  fields coin,coinKeys
+  fields accounts,walletKeys
+  unless typeof coin.name is 'string' and coin.name.trim().length > 0
+    panic make TypeError 'Give this project a display name.'
+  token = asset coin.code,accounts.issuer
+  destination = recipient token.getIssuer(),accounts.distributor
+  sequence = checkSequence accounts.sequence
+  raw = positiveUnits coin.issue
+  # Only this expired preview has a fixed fee, one operation, no memo and
+  # no signatures. Use the SDK's typed XDR objects directly so the amount
+  # and sequence enter the envelope as exact integers just once.
+  payment = make xdr.PaymentOp {
+    destination:decodeAddressToMuxedAccount(destination)
+    asset:token.toXdrObject()
+    amount:BigInt(raw)
+  }
+  op = make xdr.Operation {sourceAccount:null,body:xdr.OperationBody.payment(payment)}
+  expired = make xdr.TimeBounds {minTime:BigInt(0),maxTime:BigInt(1)}
+  body = make xdr.Transaction {
+    sourceAccount:decodeAddressToMuxedAccount(token.getIssuer())
+    fee:100
+    seqNum:BigInt(sequence) + BigInt(1)
+    cond:xdr.Preconditions.precondTime(expired)
+    memo:xdr.Memo.memoNone()
+    operations:[op]
+    ext:xdr.TransactionExt.v0()
+  }
+  envelope = make xdr.TransactionV1Envelope {tx:body,signatures:[]}
+  # Keep serialization and the network-specific hash in the official SDK.
+  tx = make Transaction xdr.TransactionEnvelope.envelopeTypeTx(envelope),Networks.TESTNET
+  Object.freeze {network:'testnet',xdr:tx.toXDR(),digest:Buffer.from(tx.hash()).toString('hex')}
+
+# review(draft, coin, accounts) compares the exact envelope to independent
+# expected inputs before decoding. XDR by itself carries no network ID.
+# The digest uses the testnet passphrase and is not a wallet signature.
+review = (draft,coin,accounts) ->
+  fields draft,draftKeys
+  {network,digest} = draft
+  encoded = draft.xdr
+  expected = plan coin,accounts
+  unless network is expected.network and encoded is expected.xdr and digest is expected.digest
+    panic make Error 'Preview differs from the expected testnet payment. Rebuild from the original inputs.'
+  tx = TransactionBuilder.fromXDR encoded,Networks.TESTNET
+  op = tx.operations[0]
+  raw = toBaseUnits op.amount
+  Object.freeze {
+    mode:'offline-expired'
+    network:expected.network
+    code:op.asset.getCode()
+    issuer:op.asset.getIssuer()
+    distributor:op.destination
+    amount:op.amount
+    raw:raw
+    sequence:tx.sequence
+    feeStroops:tx.fee
+    digest:expected.digest
+    cap:'unverified'
+  }
+
+share {plan,review,fields}

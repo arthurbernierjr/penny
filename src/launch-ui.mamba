@@ -1,0 +1,105 @@
+# Mainnet requires an explicit flag, an interactive terminal and a
+# separately configured RPC provider. A project cannot pick the endpoint.
+grab {terminal} from './terminal'
+grab {candidateFiles,qualification,reserved} from './qualification'
+grab {launchPublic,recoverPublic} from './public-launch'
+grab {stage} from './site'
+
+# Keep transport diagnostics, authorization parameters and XDR out of
+# output. Never retry an ambiguous submission or follow a redirect.
+provider = (endpoint,request) ->
+  unless typeof endpoint is 'string' and /^https:\/\/[a-zA-Z0-9.-]+(\/[^\s]*)?$/.test(endpoint)
+    panic make Error 'Set PENNY_STELLAR_RPC to your trusted HTTPS Stellar mainnet RPC URL.'
+  (method,params) ->
+    body = JSON.stringify {jsonrpc:'2.0',id:1,method,params}
+    response = waitForIt request endpoint,{method:'POST',body,redirect:'error',signal:AbortSignal.timeout(10000),headers:{'content-type':'application/json'}}
+    data = waitForIt response.json()
+    unless response.ok and data.id is 1 and data.result and not data.error
+      panic make Error 'Unconfirmed RPC response.'
+    data.result
+
+# Let the operator stop before reserving a hash. Review and broadcast
+# are different decisions. Both require deliberate, transaction-bound input.
+wallet = (ui,rpc) ->
+  approve = (review) ->
+    {project,terms,digest} = review
+    ui.say '  Stellar MAINNET · real funds · ' + project.name
+    ui.say '  Pay all ' + project.issue + ' ' + project.code + ' to ' + project.allocation
+    ui.say '  Issuer     ' + terms.issuer
+    ui.say '  Treasury   ' + terms.distributor
+    ui.say '  Domain     ' + terms.domain
+    ui.say '  Fee ceiling ' + review.feeXlm + ' XLM · issuer sequence ' + review.sequence
+    if project.policy is 'limited-edition'
+      ui.say '  Permanent issuer lock in the same transaction. Up to ' + review.atRiskXlm + ' XLM may become inaccessible.'
+    otherwise
+      ui.say '  This issuer can create more tokens.'
+    ui.say '  Hash ' + digest
+    ui.say '  Expires ' + (make Date(review.expires * 1000)).toISOString()
+    answer = waitForIt ui.ask 'Type REVIEW ' + project.code + ' to reserve this transaction or Enter to stop'
+    if answer is 'REVIEW ' + project.code then digest otherwise null
+  sign = (body,review) ->
+    ui.say '  Sign only in your external wallet. Do not submit from the wallet.'
+    ui.say '  Compare the network, hash, recipients, lock and fee. Never enter a secret.'
+    ui.say review.passphrase
+    ui.say body
+    waitForIt ui.signedInput()
+  authorize = (review) ->
+    ui.say '  Signature verified. This submission spends real XLM.'
+    words = 'ISSUE ' + review.project.issue + ' ' + review.project.code
+    if waitForIt ui.confirm(words) then review.digest otherwise null
+  submit = (encoded) -> rpc 'sendTransaction',{transaction:encoded}
+  {approve,sign,authorize,submit}
+
+# Show the same draft fingerprint as Kofu before collecting public keys.
+# A placeholder domain stops the interaction before any network traffic.
+start = (folder,ui,adapters,staging = no) ->
+  {coin,revision} = qualification folder
+  if reserved(coin.site) or not coin.allocation or coin.policy is 'undecided'
+    panic make Error 'Choose a permanent domain, treasury and policy. Run penny qualify first.'
+  ui.say '  MAINNET · ' + coin.name + ' · ' + coin.site
+  ui.say '  Draft ' + revision
+  action = if staging then 'Yes, prepare local metadata only' otherwise 'Yes, review the public accounts and costs'
+  choice = waitForIt ui.choose 'Have you reviewed this revision, rights, allocation and obligations?',['Stop here',action]
+  return {status:'cancelled'} unless choice is 1
+  ui.say '  Only public G addresses. Never paste private keys.'
+  ui.say if staging then '  Local staging only. No network requests.' otherwise '  Stellar Horizon will receive both addresses.'
+  issuer = waitForIt ui.ask 'Dedicated issuer'
+  distributor = waitForIt ui.ask 'Prepared treasury'
+  if staging
+    bundle = candidateFiles folder,{network:'mainnet',domain:coin.site,revision,issuer,distributor}
+    ui.say '  Upload only this directory to ' + coin.site + ' including .well-known. No payment prepared.'
+    return {status:'staged',uploadOnly:stage(folder,bundle)}
+  maxFeeXlm = waitForIt ui.ask 'Maximum total fee in XLM'
+  maxLockedXlm = waitForIt ui.ask 'Maximum issuer balance at risk in XLM'
+  bindings = {network:'mainnet',domain:coin.site,revision,issuer,distributor,maxFeeXlm,maxLockedXlm}
+  launchPublic folder,bindings,Object.assign(adapters,wallet(ui,adapters.rpc))
+
+# A failed site check stages only the allowlisted web files. Return 3
+# while held, 0 on a verified export, and 2 for a bad command.
+launchCommand = (args,io) ->
+  [command,folder,mode] = args
+  recovery = command is 'recover-public'
+  staging = mode is '--stage'
+  unless args.length is 3 and folder and not folder.startsWith('-') and ((recovery and mode is '--json') or (not recovery and (mode is '--mainnet' or staging) and io.stdin.isTTY and io.stdout.isTTY))
+    io.stderr.write 'Use penny launch <folder> --mainnet in a terminal or penny recover-public <folder> --json for read-only recovery.\n'
+    return 2
+  request = io.fetch or globalThis.fetch
+  rpc = if staging then null otherwise provider(io.env.PENNY_STELLAR_RPC,request)
+  if recovery
+    result = waitForIt recoverPublic(folder,{request,rpc})
+  otherwise
+    ui = terminal io.stdin,io.stdout,not Object.hasOwn(io.env,'NO_COLOR')
+    attempt
+      result = waitForIt start(folder,ui,{request,rpc},staging)
+    regardless
+      ui.close()
+  if result.status is 'repair-site'
+    path = stage folder,result.bundle
+    result = {status:result.status,proof:result.proof,uploadOnly:path}
+    io.stderr.write 'Issue verified. Publish only the contents of uploadOnly to the reviewed domain. Recheck with recover-public. Never repeat the payment.\n'
+  if result.status is 'held'
+    io.stderr.write 'Outcome uncertain. Use penny recover-public <folder> --json with the original folder. Do not sign again.\n'
+  io.stdout.write JSON.stringify(result) + '\n'
+  if result.status in ['verified','staged'] then 0 otherwise 3
+
+share {launchCommand,wallet,provider,start}

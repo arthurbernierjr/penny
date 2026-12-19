@@ -1,0 +1,91 @@
+# Verify answers against independent hand calculations. Separate an asset's
+# possible actions from the particular actor's powers and declared limits.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {readFileSync} from 'node:fs'
+grab {readClaim,review,checkNoMint} from '../dist'
+coins = require '../examples/coins/index.mamba'
+source = readFileSync 'examples/penny.mamba','utf8'
+
+# A learner should be able to change a claim without rewriting history.
+test 'The file and first observation agree independently, until the remix', ->
+  claim = readClaim source
+  assert.deepEqual claim,{network:'solana-devnet',asset:'demo:emotional-support-potato-a',decimals:2,units:'104'}
+  assert.deepEqual review(claim,coins[0].facts),{
+    mode:'offline'
+    network:'solana-devnet'
+    asset:'demo:emotional-support-potato-a'
+    claimedUnits:'104'
+    claimedDecimals:2
+    expectedBaseUnits:'10400'
+    observedBaseUnits:'10400'
+    observedDecimals:2
+    observedUnits:'104'
+    supply:'match'
+    reason:'exact-supply'
+    issuance:'closed'
+    mintPath:'closed'
+    upgradePath:'not-applicable'
+  }
+  changed = readClaim source.replace("'104'","'24'")
+  assert.equal review(changed,coins[0].facts).reason,'different-supply'
+
+# Deliberately exercise each layer of the literal grammar. Never evaluate
+# the input even when it is valid executable MambaScript.
+test 'Reject extra code, duplicate fields, expressions and bad shapes', ->
+  forEvery input in [null,42,{},'🪙'.repeat(1025)]
+    assert.throws (-> readClaim(input)),TypeError
+  forEvery input in ['','# only a comment','claim = [','claim = {}','1\nshare claim','other = {}\nshare claim','obj.x = {}\nshare claim','claim = 1\nshare claim','claim = {}\n1','claim = {}\nshare nope','claim = {}\nshare {claim}',source + '\nextra = 1',source.replace('units:',"'units':"),source.replace('units:','supply:'),source.replace('units:',"units: '104'\n  units:"),source.replace("'104'",'sideEffect()'),source.replace('decimals: 2',"decimals: '2'")]
+    assert.throws (-> readClaim(input)),SyntaxError,input
+  assert.throws (-> readClaim('claim = {units: "1"}\nshare claim')),TypeError
+
+# The same amount can be held under different powers. An inherited null,
+# an absent key and an explicit undefined cannot certify revocation.
+test 'Only an observed null closes this mint path', ->
+  item = coins[2]
+  facts = {network:'solana-devnet',asset:'demo:the-105th-potato',program:'spl-original',raw:'10400',decimals:2}
+  inherited = Object.assign Object.create({mintAuthority:null}),facts
+  forEvery example in [facts,inherited,Object.assign({},facts,{mintAuthority:undefined})]
+    report = review item.claim,example
+    assert.equal report.supply,'match'
+    assert.equal report.mintPath,'unknown'
+  closed = Object.assign {},facts,{mintAuthority:null}
+  assert.equal checkNoMint(item.claim,closed,'demo:writer').comparison,'no-modeled-path'
+  assert.equal checkNoMint(item.claim,closed,'demo:writer').basis,'issuance-paths-closed'
+  assert.equal review(item.claim,item.facts).authority,'demo:chef'
+
+# Even a known key requires evidence linking the actor, network and asset.
+test 'A minting credential contradicts the writer rule only with a scoped link', ->
+  {claim,facts} = coins[2]
+  actor = 'demo:writer'
+  link = {actor,authority:'demo:chef',network:'solana-devnet',asset:'demo:the-105th-potato'}
+  forEvery invalid in [null,1,'','writer']
+    assert.throws (-> checkNoMint(claim,facts,invalid,link)),TypeError
+  forEvery key in Object.keys(link)
+    copy = Object.assign {},link
+    copy[key] = 'demo:someone-else'
+    assert.equal checkNoMint(claim,facts,actor,copy).comparison,'unknown'
+  forEvery partial in [null,undefined,Object.create(link)]
+    assert.equal checkNoMint(claim,facts,actor,partial).comparison,'unknown'
+    assert.equal checkNoMint(claim,facts,actor,partial).basis,'key-control-unproven'
+  assert.equal checkNoMint(claim,facts,actor,link).comparison,'excess-power'
+  assert.equal checkNoMint(claim,facts,actor,link).basis,'matching-key-link'
+  assert.equal checkNoMint(claim,null,actor,link).basis,'power-unresolved'
+  assert.equal checkNoMint(claim,null,actor,link).comparison,'unknown'
+
+# A proxy may also expose a mint function today. Neither path implies
+# that an individual agent controls it. Matching display values can mask
+# different base-unit counts when the contract has a different scale.
+test 'Base episodes 100 and 103 preserve scale and simultaneous powers', ->
+  same = review coins[99].claim,coins[99].facts
+  assert.equal same.reason,'different-decimals'
+  assert.equal same.observedDecimals,3
+  assert.equal same.observedUnits,'1'
+  assert.equal same.expectedBaseUnits,'100'
+  assert.equal same.observedBaseUnits,'1000'
+  dual = checkNoMint coins[102].claim,coins[102].facts,'demo:writer'
+  assert.equal dual.comparison,'unknown'
+  assert.equal dual.report.mintPath,'open'
+  assert.equal dual.report.upgradePath,'open'
+  assert.equal dual.report.supply,'match'
+  assert.equal dual.report.observedUnits,'8'

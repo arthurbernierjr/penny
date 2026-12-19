@@ -1,0 +1,130 @@
+# A series has two kinds of evidence. The ten checked-in proposals are
+# drafts. Finished openings below exist only in disconnected simulators.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,cpSync,symlinkSync,renameSync} from 'node:fs'
+grab {tmpdir} from 'node:os'
+grab {join,resolve} from 'node:path'
+grab {PassThrough} from 'node:stream'
+grab {run} from '../dist/cli'
+grab {checksum} from '../dist/journal'
+grab {scenario,openingResult} from './support/launch.mamba'
+grab {seriesReport,archiveRelease,replayArchive,recheckArchive,qualification} from '..'
+grab {episodes} from '../scripts/episodes.mamba'
+{version} = require '../package.json'
+rows = require '../examples/series.json'
+
+# Use a fresh filesystem and the same command dispatcher as a real shell.
+workspace = (t) ->
+  root = mkdtempSync join(tmpdir(),'penny-series-')
+  t.after -> rmSync root,{recursive:yes,force:yes}
+  root
+invoke = (args) ->
+  io = {stdout:make PassThrough(),stderr:make PassThrough()}
+  status = waitForIt run(args,io)
+  {status,text:io.stdout.read()?.toString(),error:io.stderr.read()?.toString()}
+save = (folder,list) -> writeFileSync join(folder,'series.json'),JSON.stringify(list)
+
+# Cheap CLI and SDK preflight. An empty slot cannot inherit a rehearsal.
+test '001–010 · all ten pinned projects rehearse offline and spend nothing', ->
+  report = seriesReport 'examples'
+  assert.deepEqual [report.version,report.drafts,report.archived,report.held,report.open,report.openingFeesXlm],[version,10,0,0,94,'0']
+  assert.deepEqual report.rows.map((row) -> row.folder),['spud'].concat(episodes)
+  assert.ok report.rows.every((row) -> row.status is 'draft' and Number(row.estimateXlm) > 0)
+  result = waitForIt invoke(['series','examples','--json'])
+  assert.equal result.status,0
+  assert.deepEqual JSON.parse(result.text),report
+  forEvery args in [['series'],['series','--mainnet'],['series','examples','--mainnet'],['archive','examples/spud']]
+    assert.equal (waitForIt invoke(args)).status,2
+  assert.equal (waitForIt invoke(['archive','examples/spud','--json'])).status,1
+
+# Structural errors stop before scanning. Broken individual drafts remain
+# visible and later rows still run. Exercise both ends of the 104 slots.
+test '001–104 · guard pins, identity, folder containment and incomplete issues', (t) ->
+  root = workspace t
+  check = (list) ->
+    save root,list
+    seriesReport root
+  forEvery list in [null,Array(105).fill(rows[0]),[rows[0],rows[0]]]
+    assert.throws -> check list
+  forEvery patch in [{episode:0},{episode:105},{episode:2.5},{folder:'../spud'},{code:'spud'},{steps:-1},{recovery:'secret\n'},{kind:'sent'}]
+    assert.throws -> check [rows[0],Object.assign({},rows[1],patch)]
+  assert.equal check([]).open,104
+  copy = (slug) -> cpSync('examples/' + slug,join(root,slug),{recursive:yes,filter:(path) -> not path.endsWith('/.penny')})
+  copy 'local'
+  copy 'spud'
+  symlinkSync resolve('examples/plate'),join(root,'plate')
+  assert.equal check([rows[9]]).held,1
+  changed = Object.assign {},rows[0],{pin:'old'}
+  last = Object.assign {},rows[1],{episode:104}
+  assert.equal check([Object.assign({},last,{code:'DIFF'})]).held,1
+  report = check [last,changed]
+  assert.deepEqual report.rows.map((item) -> item.status),['held','draft']
+  result = waitForIt invoke(['series',root])
+  assert.equal result.status,3
+  assert.match result.text,/104 +LOCAL +draft/
+  assert.match result.text,/held · Check/
+  path = join root,'spud','penny.mamba'
+  source = readFileSync path,'utf8'
+  writeFileSync path,source.replace('limited-edition','undecided')
+  invalid = Object.assign {},rows[0],{pin:qualification(join(root,'spud')).revision}
+  assert.equal check([invalid]).held,1
+  writeFileSync path,source.replace('spud.example','local.example')
+  duplicate = Object.assign {},rows[0],{pin:qualification(join(root,'spud')).revision}
+  assert.equal check([last,duplicate]).held,1
+
+# A failed response, a repaired site and a read-only replay must leave
+# exactly one signature and one dispatch per simulated opening. Rebuild
+# the full Kofu bundle from an archive with no original source directory.
+test '001–010 · restore all ten sites, check history and total only recorded issue fees', (t) ->
+  root = workspace t
+  list = []
+  forEvery item in rows
+    {folder,code} = item
+    policy = if code in ['TABS','AUNTIE','FRIDAY'] then 'replenishable' otherwise 'limited-edition'
+    s = scenario t,policy,code,'examples/' + folder
+    assert.equal (waitForIt s.launch()).status,'held'
+    repair = waitForIt s.recover()
+    assert.equal repair.status,'repair-site'
+    s.host = repair.bundle.files
+    assert.equal (waitForIt s.recover()).status,'verified'
+    result = waitForIt invoke(['archive',s.folder,'--json'])
+    assert.equal result.status,0,result.error
+    assert.doesNotMatch result.text,/maxFeeXlm|maxLockedXlm|signature|adapter|envelope_xdr|\.penny/
+    snapshot = JSON.parse result.text
+    {record,pin} = snapshot
+    assert.equal record.version,version
+    assert.equal record.proof.transaction,s.tx.hash
+    output = join root,folder
+    mkdirSync output
+    writeFileSync join(output,'archive.json'),result.text
+    list.push Object.assign({},item,{kind:'archive',pin:pin,recovery:'Simulated lost reply and site repair.'})
+    if code is 'SPUD'
+      path = join s.folder,'.penny','mainnet','issue'
+      saved = JSON.parse readFileSync(path,'utf8')
+      delete saved.value.version
+      saved.checksum = checksum saved.value
+      writeFileSync path,JSON.stringify(saved)
+      assert.equal archiveRelease(s.folder).record.version,'unknown'
+    renameSync join(s.folder,'penny.mamba'),join(s.folder,'retired.mamba')
+    assert.deepEqual replayArchive(record,pin).bundle.files,s.host
+    readers = {request:s.adapters.request,rpc:s.adapters.rpc}
+    assert.deepEqual (waitForIt recheckArchive(record,pin,readers)),{payment:'matched',siteMatches:yes,transaction:s.tx.hash}
+    s.host = null
+    assert.deepEqual (waitForIt recheckArchive(record,pin,readers)),{payment:'matched',siteMatches:no,transaction:s.tx.hash}
+    s.tx.fee_charged = '1'
+    s.tx.result_xdr = openingResult policy,'1'
+    s.result.resultXdr = s.tx.result_xdr
+    assert.equal (waitForIt recheckArchive(record,pin,readers)).payment,'fee-mismatch'
+    s.result.status = 'NOT_FOUND'
+    assert.equal (waitForIt recheckArchive(record,pin,readers)).payment,'unavailable'
+    assert.deepEqual [s.sent,s.signed],[1,1]
+    record.proof.transaction = '0'.repeat(64)
+    assert.throws (-> replayArchive(record,pin)),/changed/
+    assert.throws (-> replayArchive(record,checksum(record))),/payment/
+  save root,list.reverse()
+  report = seriesReport root
+  assert.deepEqual [report.archived,report.drafts,report.held,report.open],[10,0,0,94]
+  assert.equal report.openingFeesXlm,'0.00017'
+  assert.deepEqual report.rows.map((row) -> row.code),rows.map((row) -> row.code)
+  assert.equal seriesReport('examples').archived,0

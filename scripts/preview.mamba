@@ -1,0 +1,14 @@
+# Run a local disposable preview. No wallet lookup, disk staging or LAN
+# binding. Use PORT to run a second theme alongside the first.
+grab {createServer} from 'node:http'
+grab {load} from '../dist/storage'
+grab {stellar,readProject,qualificationPage} from '..'
+folder = process.argv[2] or 'examples/spud'
+theme = process.argv[3] or 'sunny'
+client = stellar {network:'testnet'}
+coin = readProject load(folder)
+bundle = if theme is 'qualify' then qualificationPage(folder) otherwise if theme is 'release' then client.sampleReceipt(folder,coin) otherwise client.site(folder,coin,undefined,theme)
+port = if theme is 'qualify' then 4387 otherwise if theme is 'release' then 4386 otherwise 4384
+server = createServer client.handler(bundle)
+server.listen Number(process.env.PORT or port),'127.0.0.1', ->
+  console.log 'Penny · draft preview at http://127.0.0.1:' + server.address().port + '/'

@@ -1,0 +1,130 @@
+/* A self-contained print-inspired coin page. Ink switches to a centered
+   poster with a different reading order. Neither layout needs JavaScript. */
+@font-face{font-family:Fraunces;src:url(display.woff2) format('woff2');font-weight:100 900;font-display:swap}
+@font-face{font-family:DM;src:url(body.woff2) format('woff2');font-weight:100 900;font-display:swap}
+*{box-sizing:border-box}
+:root{scroll-behavior:smooth}
+body{--paper:#fff5d9;--dark:#332015;--warm:#ffd36a;--red:#c03d21;--display:Fraunces,Georgia,serif;color:var(--dark);background:var(--paper);margin:0;font:550 18px/1.55 DM,sans-serif;overflow-wrap:anywhere}
+/* Contain the transparent corners of the rotated orbital decoration. */
+main{overflow-x:clip}
+.wrap{width:min(86%,1200px);margin:auto}
+header,nav,footer,.brand,.cta,.facts>div{display:flex;align-items:center;justify-content:space-between;gap:1em}
+header{height:96px;border-bottom:2px solid}
+nav{gap:3vw;font-weight:750;font-size:16px}
+a{color:inherit;text-decoration:none}
+nav a:hover,footer a:hover,.file{text-decoration:underline;text-underline-offset:5px}
+a:focus-visible{outline:4px solid currentColor;outline-offset:6px}
+.brand{font:900 30px/1 var(--display);letter-spacing:-.02em;gap:9px;min-width:0}
+.status,.label{text-transform:uppercase;letter-spacing:.12em;font:bold 13px/1.3 ui-monospace,monospace}
+.status{display:inline-flex;align-items:center;gap:9px;font-size:12px;letter-spacing:.065em;border:1.6px solid;border-radius:2em;padding:10px 15px;white-space:nowrap}
+.status:before{content:'';background:var(--red);width:9px;height:9px;border-radius:50%}
+.hero,.record,.chapters{display:grid;align-items:center;grid-template-columns:minmax(0,1.08fr) minmax(0,1fr);gap:4%}
+.hero{padding:clamp(60px,6vw,92px) 0 clamp(74px,7vw,110px)}
+p,h1,h2{margin:0}
+.label{display:flex;align-items:center;gap:13px}
+.label:before{content:'';width:36px;height:2px;background:currentColor}
+h1,h2{font:900 clamp(56px,7.8vw,110px)/.98 var(--display);font-variation-settings:'SOFT' 80,'opsz' 80;letter-spacing:-.025em}
+h1{margin:22px 0 30px}
+h1 span{display:block}
+.accent{color:var(--red);width:fit-content;max-width:100%;position:relative}
+.accent:after{content:'';position:absolute;left:2%;right:-2%;bottom:-.23em;height:.18em;border-top:.052em solid currentColor;transform:rotate(-2deg);border-radius:50%}
+.lead{font-size:clamp(17px,1.52vw,22px);max-width:24em;line-height:1.46;letter-spacing:-.018em}
+.cta{display:inline-flex;font-weight:800;gap:24px;background:var(--warm);color:var(--dark);padding:13px 24px;border:2px solid;border-radius:4em;box-shadow:4px 5px currentColor;margin-top:28px;font-size:17px;transition:.2s}
+.cta:hover{transform:translate(2px,3px);box-shadow:2px 2px currentColor}
+.cta span+span{font-size:23px;line-height:1}
+.medal{isolation:isolate;position:relative;display:grid;place-items:center;aspect-ratio:1}
+.medal img{width:90%;height:auto;transform:rotate(10deg);filter:drop-shadow(1px 10px 0 #35180122);animation:float 7s ease-in-out infinite}
+.medal:after{content:'';position:absolute;z-index:-1;width:70%;height:6%;bottom:-4%;background:#421e1626;filter:blur(8px);border-radius:50%}
+.orbit{position:absolute;inset:-3%;border:1.5px dashed currentColor;border-radius:50%;transform:rotate(-24deg) scale(1.04,.93)}
+.spark{position:absolute;font:normal clamp(32px,4.8vw,72px)/1 Georgia;color:var(--warm);-webkit-text-stroke:2px var(--dark);transform:rotate(24deg)}
+.spark:nth-child(1){left:6%;top:9%}
+.spark:nth-child(2){right:-2%;top:27%;font-size:clamp(25px,3.6vw,60px)}
+.spark:nth-child(3){right:14%;bottom:1%;color:var(--red)}
+.spark:nth-child(4){left:-2%;top:58%;font-size:clamp(22px,2.7vw,48px);color:var(--red)}
+@keyframes float{50%{transform:translateY(-2%) rotate(5deg)}}
+#story{border-top:2px solid;background:var(--warm);position:relative}
+#story:before{content:'✦';display:grid;place-items:center;position:absolute;left:50%;top:-25px;width:46px;height:46px;margin-left:-24px;border-radius:50%;border:2px solid;background:var(--paper);font-size:26px}
+.chapters,.record{padding:clamp(64px,8vw,118px) 0;align-items:start;gap:6vw}
+.chapters{grid-template-columns:1fr 2.3fr}
+.chapters .label{margin-top:1.1em}
+h2{font-size:clamp(42px,4.6vw,72px);line-height:1.05;margin-bottom:24px}
+.chapters div p{max-width:34em;font-size:clamp(18px,1.6vw,23px);margin-top:18px}
+.chapters p+h2{margin-top:1em}
+#asset{background:var(--dark);color:var(--paper)}
+.record{grid-template-columns:minmax(0,4fr) minmax(0,5fr)}
+.record .label,.file{color:var(--warm);margin-bottom:22px}
+.file{display:inline-block;margin:22px 0 0;font-weight:750}
+.note{max-width:23em}
+.facts>div{padding:16px 0;border-bottom:1px solid #fff5}
+.facts>div:first-child{padding-top:0}
+.facts strong{text-align:right}
+.facts .key{display:block}
+.key code{display:block;margin-top:12px;user-select:all;font-size:16px;color:var(--warm)}
+footer{padding:26px 0;font-size:15px;font-weight:750}
+.ink{--paper:#111c36;--dark:#e5f5ff;--warm:#85ffca;--red:#ffb89f;--display:DM,sans-serif}
+.ink .hero{display:flex;flex-direction:column-reverse;text-align:center;gap:48px}
+.ink .medal{width:min(50%,280px)}
+.ink .label{justify-content:center}
+.ink .accent,.ink .lead{margin-inline:auto}
+.ink .accent:after,.ink .label:before{display:none}
+.ink .cta,.ink #story,.ink .record .label,.ink .file,.ink .key code{color:var(--paper)}
+.ink .chapters{display:block;max-width:700px}
+.ink .chapters .label{margin:0 0 26px;justify-content:left}
+.ink #story:before{color:var(--warm)}
+@media(max-width:800px){
+.wrap{width:88%}
+header{height:78px}
+nav{gap:16px;font-size:14px}
+.hero,.chapters,.record{grid-template-columns:minmax(0,1fr);gap:36px}
+.hero{text-align:center;padding:40px 0 60px}
+.medal{width:min(78%,340px);margin:auto}
+.intro{display:flex;flex-direction:column;align-items:center}
+h1{font-size:clamp(44px,13.8vw,85px);max-width:9em;margin:16px 0 24px}
+.accent{margin-inline:auto}
+.lead{max-width:25em}
+.cta{margin-top:21px}
+.chapters .label{margin:0}
+.facts{font-size:16px}
+}
+@media(max-width:550px){
+header{height:auto;padding:15px 0 12px;flex-wrap:wrap;gap:12px}
+.brand{font-size:24px}
+.brand img{width:34px;height:auto}
+.status{font-size:10px;padding:8px 10px}
+nav{order:3;width:100%;justify-content:center;gap:36px}
+.label{font-size:11px}
+footer{font-size:13px}
+}
+@media(prefers-reduced-motion:reduce){:root{scroll-behavior:auto}.medal img{animation:none}.cta{transition:none}}
+
+/* A story can include a small, keyboard-operated choice. Keep the
+   typography and contrast of the parent page on both Kofu themes. */
+.play{margin:28px 0 0;display:grid;gap:10px;max-width:36rem;color:#201a27}
+.answer{background:#fffcf2;border:2px solid;border-radius:14px;overflow:hidden}
+.answer label{display:flex;align-items:center;gap:12px;cursor:pointer;padding:14px 18px;font-weight:800}
+.answer input{accent-color:#38264f;width:19px;height:19px;margin:0;flex-shrink:0}
+.answer:focus-within{outline:3px solid;outline-offset:2px}
+.answer:has(:checked){box-shadow:4px 4px}
+.answer:has(:checked) label{background:#281e39;color:white}
+.chapters .answer p{display:none;margin:0;padding:18px;font-size:18px}
+.answer:has(:checked) p{display:block}
+.sunny:has([data-style=terminal]){--paper:#edfff3;--warm:#8aefbc;--red:#006547}
+.sunny:has([data-style=tabs]){--paper:#f4f3ff;--warm:#c6baff;--red:#5941bd}
+.sunny:has([data-style=file]){--paper:#fff8e8;--warm:#ffb7a5;--red:#a02613}
+.sunny:has([data-style=calendar]){--paper:#f4f8ff;--warm:#a7d6ff;--red:#1352b2}
+.sunny:has([data-style=kitchen]){--paper:#fff2ed;--warm:#ffb9d0;--red:#a4255e}
+.sunny:has([data-style=circuit]){--paper:#f4ffe0;--warm:#cbef6c;--red:#456000}
+.sunny:has([data-style=chat]){--paper:#eefdfd;--warm:#7de2df;--red:#00696c}
+.sunny:has([data-style=clock]){--paper:#fcf1ff;--warm:#efafff;--red:#8025a2}
+.sunny:has([data-style=picnic]){--paper:#fff8ef;--warm:#ffbd71;--red:#aa3118}
+[data-style=terminal] .answer,[data-style=circuit] .answer{font-family:monospace;border-radius:4px}
+[data-style=chat] .answer{border-radius:24px 24px 24px 0}
+[data-style=tabs] .answer,[data-style=file] .answer{border-radius:20px 20px 0 0}
+[data-style=kitchen] .answer{background:#fff7b5;box-shadow:3px 4px #30171e26}
+[data-style=calendar] .answer{border-left-width:9px}
+[data-style=picnic] .answer{border-style:dashed}
+[data-style=clock] label{font-variant-numeric:tabular-nums}
+
+/* Keep longer story titles readable without hiding the story link. */
+@media(min-width:801px){body:has(.play) h1{font-size:clamp(52px,5.9vw,88px);text-wrap:balance}}
+@media(max-width:550px){body:has(.play) nav{gap:18px;flex-wrap:wrap}}

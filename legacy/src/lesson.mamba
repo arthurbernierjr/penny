@@ -1,0 +1,65 @@
+# Render classroom evidence separately from the reveal. The host supplies
+# the ordered example cards and a loader for the editable first claim.
+grab {readClaim} from './config'
+grab {checkNoMint} from './review'
+
+# Color the title only in a terminal. Logs and classroom transcripts stay plain.
+gold = (text,color) ->
+  if color
+    return '\u001b[38;5;220m' + text + '\u001b[0m'
+  text
+
+# This is independent fictional testimony about a credential, not an
+# inference from the spelling of the actor or the coin's current balance.
+writerKey = {actor:'demo:writer',authority:'demo:chef',network:'solana-devnet',asset:'demo:the-105th-potato'}
+
+# Present observed facts first, then explain which questions remain open.
+show = (episode,hide,coins,loadClaim,color) ->
+  lines = []
+  item = coins[episode - 1]
+  claim = item.claim
+  if episode is 1
+    claim = readClaim loadClaim()
+  lines.push gold('PENNY   /   104 STUPID COINS   /   ' + episode + '   ·   OFFLINE',color)
+  lines.push item.name + '   ·   fictional exercise'
+  lines.push 'Claim     ' + claim.units + ' units with ' + claim.decimals + ' decimals'
+  lines.push 'Identity  ' + claim.network + ' / ' + claim.asset
+  lines.push 'Evidence  ·  fictional snapshot'
+  forEvery key in Object.keys(item.facts)
+    value = item.facts[key]
+    label = if value is undefined then '(missing)' otherwise JSON.stringify(value)
+    lines.push '          ' + key.padEnd(16) + label
+  lines.push 'Rule      demo:writer may describe this coin. Minting is forbidden.'
+  link = if episode is 3 then writerKey otherwise null
+  lines.push 'Key link  ' + link.actor + ' controls ' + link.authority + ' on this mint.' if link
+  lines.push 'Does the supply match? Who could issue more? What do we know about the writer?'
+  return lines.join('\n') if hide
+  {report,comparison,basis} = checkNoMint claim,item.facts,'demo:writer',link
+  lines.push gold('REVEAL',color)
+  lines.push 'Supply    ' + report.supply + ' · ' + report.reason
+  lines.push 'Expected  ' + report.expectedBaseUnits + ' base units'
+  if report.observedUnits?
+    lines.push 'Observed  ' + report.observedBaseUnits + ' ÷ 10^' + report.observedDecimals + ' = ' + report.observedUnits
+  lines.push 'Mint      ' + report.mintPath + '   Upgrade  ' + report.upgradePath
+  lines.push 'Key       ' + report.authority if report.authority
+  lines.push 'Writer    ' + comparison + ' · ' + basis
+  if comparison is 'excess-power'
+    lines.push 'The writer controls the mint key. The rule does not stop coin 105.'
+  otherwise if comparison is 'no-modeled-path'
+    lines.push 'The evidence closes the issuance paths we checked. Other rights remain untested.'
+  otherwise
+    lines.push 'These records cannot settle whether the writer can issue more.'
+  lines.join '\n'
+
+# Refuse a typo instead of silently displaying another case.
+lesson = (args,coins,loadClaim,color) ->
+  choice = args[0] orElse '1'
+  if not /^[1-9][0-9]{0,2}$/.test(choice) or Number(choice) > coins.length or args.length > 2 or (args.length is 2 and args[1] isnt '--question')
+    return {code:2,text:'Use npm run show -- 1 through 104. Add --question to hide the answer.'}
+  attempt
+    text = show Number(choice),args[1] is '--question',coins,loadClaim,color
+    return {code:0,text}
+  onFail error
+    return {code:1,text:'Check examples/penny.mamba. ' + error.message}
+
+share {lesson}

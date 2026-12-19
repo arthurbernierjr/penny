@@ -1,0 +1,88 @@
+# A master-key change alone cannot prove scarcity. Report the other
+# signers, account permissions and the administrator of this exact asset.
+grab {Networks,TransactionBuilder,Contract,Address,StrKey,xdr} from '@stellar/stellar-sdk/base'
+grab {account} from './classic'
+grab {rpc,getJson} from './testnet'
+
+# Ask only for admin() through RPC simulation. This unsigned call never
+# enters the submission path. An unavailable contract, failed simulation
+# or undecodable result is unknown, even on a newly created asset.
+readAdmin = (token,row,request) ->
+  contract = token.contractId Networks.TESTNET
+  attempt
+    caller = account row.account_id,row.sequence
+    target = make Contract contract
+    builder = make TransactionBuilder caller,{fee:'100',networkPassphrase:Networks.TESTNET,timebounds:{minTime:0,maxTime:1}}
+    tx = builder.addOperation(target.call('admin')).build()
+    body = JSON.stringify {jsonrpc:'2.0',id:1,method:'simulateTransaction',params:{transaction:tx.toXDR()}}
+    reply = waitForIt getJson(request,rpc,{method:'POST',body:body,headers:{'content-type':'application/json'}})
+    result = reply.result
+    if reply.error or result.error or result.restorePreamble or result.results.length isnt 1
+      return null
+    value = xdr.ScVal.fromXDR result.results[0].xdr,'base64'
+    admin = Address.fromScVal(value).toString()
+    {contract:contract,admin:admin,ledger:result.latestLedger}
+  onFail error
+    null
+
+# Only accept a well-formed administrator tied to this network, asset
+# and ledger. Stale reads cannot clear a minting concern.
+administrator = (token,snapshot) ->
+  contract = token.contractId Networks.TESTNET
+  evidence = snapshot.sac
+  if evidence and evidence.contract is contract and evidence.ledger is snapshot.ledger.sequence and typeof evidence.admin is 'string' and (StrKey.isValidEd25519PublicKey(evidence.admin) or StrKey.isValidContract(evidence.admin))
+    state = if evidence.admin is token.getIssuer() then 'issuer' otherwise 'delegated'
+    return {contract:contract,admin:evidence.admin,state:state}
+  {contract:contract,admin:null,state:'unknown'}
+
+# A zero threshold still needs a valid signature. Treat every alternate
+# signer conservatively, including preauthorized and hash-based signers.
+weight = (n) -> Number.isInteger(n) and n >= 0 and n <= 255
+signing = (row) ->
+  info = row?.thresholds
+  list = row?.signers
+  unless info and [info.low_threshold,info.med_threshold,info.high_threshold].every(weight) and Array.isArray(list) and list.every((entry) -> entry and typeof entry.key is 'string' and /^[GTXP][A-Z2-7]{55,164}$/.test(entry.key) and weight(entry.weight))
+    return null
+  mainKeys = list.filter (entry) -> entry.key is row.account_id and entry.type is 'ed25519_public_key'
+  unless mainKeys.length is 1
+    return null
+  others = list.filter (entry) -> entry isnt mainKeys[0] and entry.weight > 0
+  {
+    master:mainKeys[0].weight
+    thresholds:[info.low_threshold,info.med_threshold,info.high_threshold]
+    alternate:others.map((entry) -> {key:entry.key,weight:entry.weight})
+  }
+
+# Describe powers without treating a proposed action as a ledger fact.
+# All checks here are about the issuer. Treasury signing is separate.
+controls = (token,snapshot,locked) ->
+  sac = administrator token,snapshot
+  issuer = snapshot.issuer
+  signer = signing issuer
+  concerns = []
+  if not signer
+    concerns.push 'Issuer signer or threshold evidence is incomplete.'
+  otherwise
+    if signer.alternate.length
+      concerns.push 'Other signers remain. Disabling the master key alone may leave issuance or account changes possible.'
+    if signer.master < Math.max(1,signer.thresholds[0],signer.thresholds[1],signer.thresholds[2])
+      concerns.push 'The master key alone cannot satisfy every issuer threshold.'
+  if sac.state is 'unknown'
+    concerns.push 'Contract administrator unknown. Verify the same asset and ledger before relying on a lock.'
+  if sac.state is 'delegated'
+    concerns.push 'Another administrator may mint through the contract even after the issuer is locked.'
+  flags = issuer?.flags
+  if not flags or typeof flags.auth_revocable isnt 'boolean' or typeof flags.auth_clawback_enabled isnt 'boolean'
+    concerns.push 'Freeze and clawback permissions are unverified.'
+  otherwise
+    if flags.auth_required
+      concerns.push 'New trustlines need authorization. A permanent lock could stop future recipients from joining.'
+    if flags.auth_revocable
+      concerns.push 'The issuer has permission to revoke trustline authorization.'
+    if flags.auth_clawback_enabled
+      concerns.push 'Clawback is enabled for newly created trustlines. Eligible balances may be reclaimed.'
+  if locked and issuer and (issuer.subentry_count or issuer.num_sponsoring or issuer.num_sponsored)
+    concerns.push 'Check existing entries and sponsorships. A lock affects the entire issuer account.'
+  {signer:signer,sac:sac,concerns:concerns}
+
+share {controls,readAdmin,signing}

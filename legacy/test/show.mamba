@@ -1,0 +1,33 @@
+# Test the same cue cards the presenter uses, including the reveal boundary.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {readFileSync} from 'node:fs'
+grab {lesson} from '../dist/lesson'
+coins = require '../examples/coins/index.mamba'
+loadClaim = -> readFileSync 'examples/penny.mamba','utf8'
+
+# All episodes must work both in audience mode and in a plain transcript.
+test '104 questions stay unanswered until the host reveals the result', ->
+  forEvery item,i in coins
+    id = String(i + 1)
+    question = lesson [id,'--question'],coins,loadClaim,no
+    answer = lesson [id],coins,loadClaim,no
+    assert.equal question.code,0
+    assert.ok question.text.includes(item.name)
+    assert.ok not question.text.includes('REVEAL')
+    assert.equal answer.code,0
+    assert.ok answer.text.startsWith(question.text + '\nREVEAL')
+    assert.ok answer.text.includes('Supply    ' + item.expected.supply)
+    assert.ok not answer.text.includes('\u001b')
+  assert.ok lesson(['3'],coins,loadClaim,yes).text.includes('\u001b')
+  assert.ok lesson(['3'],coins,loadClaim,no).text.includes('excess-power')
+  assert.ok lesson(['103'],coins,loadClaim,no).text.includes('Mint      open   Upgrade  open')
+
+# A failed load must produce an error rather than the answer for coin one.
+test 'Handle defaults, edited claims and incorrect episode selections', ->
+  assert.equal lesson([],coins,loadClaim,no).code,0
+  bad = -> 'claim = ['
+  assert.equal lesson(['1'],coins,bad,no).code,1
+  assert.equal lesson(['2'],coins,bad,no).code,0
+  forEvery args in [['0'],['105'],['01'],['abc'],['3','other'],['3','--question','extra']]
+    assert.equal lesson(args,coins,loadClaim,no).code,2

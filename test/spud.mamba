@@ -1,0 +1,134 @@
+# Emotional Support Potatoes is the first real project specification.
+# Pin the wire facts separately from both the project and Penny's decoder.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {Networks,Operation,TransactionBuilder,Account,Asset} from '@stellar/stellar-sdk/base'
+grab {stellar} from '..'
+grab {readProject} from '..'
+grab {readFileSync} from 'node:fs'
+project = readProject readFileSync('examples/spud/penny.mamba','utf8')
+coin = {name:project.name,code:project.code,issue:project.issue}
+accounts = require '../examples/spud/accounts.mamba'
+client = stellar {network:'testnet'}
+issuer = 'GAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQDZ7H'
+cafe = 'GABAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEJXA'
+student = 'GABQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQHGPC'
+digest = 'c1658a645cbca7bd1c1eec5f31cac7f03f1f5424f226a37500533df19a619fa2'
+
+# Verify the SDK's low-level signed integer field, not just formatted text.
+test '001 · the only operation proposes exactly 104 SPUD to Goat Cafe', ->
+  assert.equal coin.name,'Emotional Support Potatoes'
+  draft = client.plan coin,accounts
+  tx = TransactionBuilder.fromXDR draft.xdr,Networks.TESTNET
+  assert.equal tx.source,issuer
+  assert.equal tx.sequence,'11'
+  assert.equal tx.operations.length,1
+  op = tx.operations[0]
+  assert.equal op.type,'payment'
+  assert.equal op.source,undefined
+  assert.equal op.destination,cafe
+  assert.equal op.asset.getIssuer(),issuer
+  assert.equal op.asset.getCode(),'SPUD'
+  assert.equal op.amount,'104.0000000'
+  wire = tx.toEnvelope().v1.tx.operations[0].body.paymentOp
+  assert.equal wire.amount,BigInt('1040000000')
+  assert.equal tx.signatures.length,0
+  assert.deepEqual tx.timeBounds,{minTime:'0',maxTime:'1'}
+  assert.equal tx.fee,'100'
+  assert.equal Buffer.from(tx.hash()).toString('hex'),digest
+  assert.equal draft.digest,digest
+  assert.equal draft.network,'testnet'
+  assert.deepEqual client.review(draft,coin,accounts),{
+    mode:'offline-expired'
+    network:'testnet'
+    code:'SPUD'
+    issuer:issuer
+    distributor:cafe
+    sequence:'11'
+    amount:'104.0000000'
+    raw:'1040000000'
+    feeStroops:'100'
+    digest:digest
+    cap:'unverified'
+  }
+
+# A second construction using only direct SDK calls prevents two Penny
+# functions sharing an error from satisfying the round-trip test.
+test '001 · direct JavaScript SDK construction agrees byte for byte', ->
+  builder = make TransactionBuilder (make Account issuer,'10'),{fee:'100',networkPassphrase:Networks.TESTNET,timebounds:{minTime:0,maxTime:1}}
+  direct = builder.addOperation(Operation.payment({asset:make Asset('SPUD',issuer),amount:'104',destination:cafe})).build()
+  draft = client.plan coin,accounts
+  assert.equal direct.toXDR(),draft.xdr
+  assert.deepEqual client.plan(coin,accounts),draft
+  assert.equal accounts.sequence,'10'
+  other = TransactionBuilder.fromXDR draft.xdr,Networks.PUBLIC
+  assert.notEqual Buffer.from(other.hash()).toString('hex'),draft.digest
+
+# Rehearse a recipient's opt-in and a subsequent gift as separate SDK
+# operations. Neither should be silently inserted into the initial issue.
+test '001 · the cafe and student opt in separately and only the cafe gives a gift', ->
+  spud = client.asset 'SPUD',issuer
+  forEvery recipient in [cafe,student]
+    change = Operation.fromXDRObject client.trustline(spud,recipient,'104')
+    assert.equal change.type,'changeTrust'
+    assert.equal change.source,recipient
+    assert.ok change.line.equals(spud)
+    assert.equal change.limit,'104.0000000'
+  gift = Operation.fromXDRObject client.payment(spud,cafe,student,'1')
+  assert.equal gift.type,'payment'
+  assert.equal gift.source,cafe
+  assert.equal gift.destination,student
+  assert.equal gift.amount,'1.0000000'
+  assert.ok gift.asset.equals(spud)
+
+# A new digest for a substituted transaction must not validate the old
+# request. The independent expected inputs anchor the review.
+test '001 · catch the 24-potato remix, a tiny excess, an impostor and a diverted issue', ->
+  draft = client.plan coin,accounts
+  forEvery patch in [{issue:'24'},{issue:'104.0000001'},{issue:'1000000'},{code:'spud'}]
+    altered = client.plan Object.assign({},coin,patch),accounts
+    assert.throws (-> client.review(altered,coin,accounts)),/differs/
+  forEvery patch in [{distributor:student},{issuer:student},{sequence:'11'}]
+    altered = client.plan coin,Object.assign({},accounts,patch)
+    assert.throws (-> client.review(altered,coin,accounts)),/differs/
+  forEvery patch in [{network:'public'},{digest:'bad'},{xdr:'bad'}]
+    altered = Object.assign {},draft,patch
+    assert.throws (-> client.review(altered,coin,accounts)),/differs/
+  assert.equal client.review(draft,coin,accounts).cap,'unverified'
+
+# A separate high-level TransactionBuilder is the oracle for the direct
+# SDK XDR path. Cross the 4/5-character asset boundary, change the wallet
+# roles and reuse each caller record without letting one plan affect another.
+test '001 · every SPUD variation matches an independent SDK envelope and digest', ->
+  codes = ['X','SPUD','Spud1','POTATOES1234']
+  amounts = ['0.0000001','104.0000000','10.0100','900719925.4740993','922337203685.4775807']
+  sequences = ['0','10','9007199254740993','9223372036854775806']
+  pairs = [[issuer,cafe],[student,issuer],[cafe,student]]
+  forEvery [source,target] in pairs
+    forEvery ticker in codes
+      token = make Asset ticker,source
+      forEvery seq in sequences
+        wallets = Object.freeze {issuer:source,distributor:target,sequence:seq}
+        forEvery quantity in amounts
+          spec = Object.freeze {name:coin.name,code:ticker,issue:quantity}
+          oldAccount = make Account source,seq
+          builder = make TransactionBuilder oldAccount,{fee:'100',networkPassphrase:Networks.TESTNET,timebounds:{minTime:0,maxTime:1}}
+          tx = builder.addOperation(Operation.payment({asset:token,destination:target,amount:quantity})).build()
+          actual = client.plan spec,wallets
+          assert.equal actual.xdr,tx.toXDR()
+          assert.equal actual.digest,Buffer.from(tx.hash()).toString('hex')
+          assert.equal client.review(actual,spec,wallets).sequence,tx.sequence
+  assert.equal client.plan(coin,accounts).digest,digest
+
+# Typed integer fields must never make unvalidated user text acceptable.
+# Returning to the valid project after each failure also detects stale state.
+test '001 · the direct planner enforces sequence, amount and wallet checks', ->
+  forEvery seq in ['-1','1e2','001','9223372036854775807','10000000000000000000',10]
+    assert.throws (-> client.plan(coin,Object.assign({},accounts,{sequence:seq}))),/sequence/
+  forEvery amount in ['0.0000000','0','1e4','104.00000001','922337203685.4775808']
+    assert.throws (-> client.plan(Object.assign({},coin,{issue:amount}),accounts)),/positive|decimal|seven|exceed/
+  forEvery change in [{issuer:'S'.repeat(56)},{distributor:cafe.slice(0,-1) + 'B'},{distributor:issuer}]
+    assert.throws (-> client.plan(coin,Object.assign({},accounts,change))),/public Stellar|holder/
+  forEvery ticker in ['xlm','XLM','1234567890123']
+    assert.throws (-> client.plan(Object.assign({},coin,{code:ticker}),accounts)),/asset code/
+  assert.equal client.plan(coin,accounts).digest,digest

@@ -1,0 +1,66 @@
+# Classic Stellar amounts are integer strings at a scale of seven. Keep
+# digits as text through formatting so adjacent int64 amounts stay distinct.
+maximum = '9223372036854775807'
+zeros = '0000000'
+decimal = /^(?:0|[1-9][0-9]*)(?:[.][0-9]+)?$/
+integer = /^(?:0|[1-9][0-9]*)$/
+
+# bounded accepts canonical unsigned digits only. At equal length ASCII
+# digits sort in numeric order. A longer string always exceeds the limit.
+bounded = (digits) ->
+  if digits.length > 19 or digits.length is 19 and digits > maximum
+    panic make RangeError 'One classic Stellar amount cannot exceed 922337203685.4775807.'
+  digits
+
+# toBaseUnits('104') returns '1040000000'. Whole amounts need only a
+# suffix. Decimal input is split once at its point, with no rounding.
+toBaseUnits = (amount) ->
+  unless typeof amount is 'string' and amount.length <= 64 and decimal.test(amount)
+    panic make TypeError 'Use unsigned decimal text such as "104.05" with no spaces or leading zeros.'
+  point = amount.indexOf '.'
+  if point < 0
+    return '0' if amount is '0'
+    return bounded(amount + zeros)
+  places = amount.length - point - 1
+  if places > 7
+    panic make RangeError 'Classic Stellar amounts allow seven fractional places. Penny never rounds.'
+  fraction = amount.slice(point + 1) + zeros.slice(places)
+  if amount[0] is '0'
+    # Strip at most six zeros. Even 0.0000000 must return one digit.
+    start = 0
+    while start < 6 and fraction[start] is '0'
+      start += 1
+    return fraction.slice(start)
+  bounded amount.slice(0,point) + fraction
+
+# formatUnits('10000001') returns '1.0000001'. Stop trimming exactly at
+# the units boundary, preserving the zero in a whole amount such as 10.
+formatUnits = (digits) ->
+  return '0' if digits is '0'
+  point = digits.length - 7
+  end = digits.length
+  while end > point and digits[end - 1] is '0'
+    end -= 1
+  if point <= 0
+    return '0.' + zeros.slice(0,-point) + digits.slice(0,end)
+  whole = digits.slice 0,point
+  if point is end then whole otherwise whole + '.' + digits.slice(point,end)
+
+# fromBaseUnits('1') returns '0.0000001'. External raw values must be
+# canonical, in range and strings, even if they fit in a JavaScript Number.
+fromBaseUnits = (raw) ->
+  unless typeof raw is 'string' and raw.length <= 19 and integer.test(raw)
+    panic make TypeError 'Use canonical unsigned integer text for raw Stellar units.'
+  formatUnits bounded(raw)
+
+# A zero trustline limit has deletion semantics. Validate positivity once
+# for both decimal SDK calls and the offline plan's integer payment field.
+positiveUnits = (amount) ->
+  raw = toBaseUnits amount
+  panic make RangeError 'Enter a positive amount of at least 0.0000001.' if raw is '0'
+  raw
+
+# positive('0.10') normalizes an SDK amount without rechecking raw digits.
+positive = (amount) -> formatUnits positiveUnits(amount)
+
+share {toBaseUnits,fromBaseUnits,positive,positiveUnits}

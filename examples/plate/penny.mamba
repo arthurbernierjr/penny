@@ -1,0 +1,11 @@
+# Public Penny draft. Keep wallet keys out of this file.
+coin =
+  name: 'The Last Plate'
+  code: 'PLATE'
+  issue: '1'
+  policy: 'limited-edition'
+  allocation: 'Cookout committee'
+  image: 'art/plate.png'
+  story: 'story.md'
+  site: 'plate.example'
+share coin

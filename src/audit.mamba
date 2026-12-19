@@ -1,0 +1,140 @@
+# Independent, read-only evidence for the first distribution. Use only
+# public addresses, transaction hashes and a draft. Never trust local
+# journal outcomes or infer a global supply from two wallet balances.
+grab {Networks,Operation,TransactionBuilder,Keypair,Contract,xdr,Address,scValToNative} from '@stellar/stellar-sdk/base'
+grab {getJson,horizon,rpc} from './testnet'
+grab {normalize} from './project'
+grab {asset,payment} from './classic'
+grab {toBaseUnits,positiveUnits,fromBaseUnits} from './amount'
+
+# Compare raw operations with the independently specified issuance and
+# gift. Reject an extra operation, a changed source or a failed inclusion.
+inclusion = (row,digest,payer,ops) ->
+  tx = TransactionBuilder.fromXDR row.envelope_xdr,Networks.TESTNET
+  unless row.successful is yes and row.hash is digest and Number.isSafeInteger(row.ledger) and row.ledger > 0 and tx.source is payer and Buffer.from(tx.hash()).toString('hex') is digest
+    panic make Error 'The selected transaction did not prove testnet inclusion.'
+  raw = tx.toEnvelope().v1.tx.operations
+  unless raw.length is ops.length and ops.every((op,i) -> op.toXDR('base64') is raw[i].toXDR('base64'))
+    panic make Error 'Unexpected operation, amount, asset or destination.'
+  row.ledger
+
+# Query the issuer, built-in asset contract and both holder lines in one
+# RPC ledger read. Matching the returned key alone would miss substituted
+# data, so also check the identities encoded inside each entry.
+accountId = (key) -> Keypair.fromPublicKey(key).xdrPublicKey()
+lineKey = (id,token) ->
+  xdr.LedgerKey.trustline(make xdr.LedgerKeyTrustLine({accountId:accountId(id),asset:token.toTrustLineXdrObject()}))
+balance = (entry,id,token) ->
+  line = entry.trustLine
+  unless line.accountId.toXDR('base64') is accountId(id).toXDR('base64') and line.asset.toXDR('base64') is token.toTrustLineXdrObject().toXDR('base64')
+    panic make Error 'Trustline belongs to another holder or asset.'
+  fromBaseUnits String(line.balance)
+
+# Decode the built-in SAC's instance storage. Do not interpret arbitrary
+# Wasm contracts as Stellar assets, or infer an admin from the issuer.
+authority = (row,contract) ->
+  instance = row.val.instance
+  unless Address.fromScAddress(row.contract).toString() is contract and row.key.type is 'scvLedgerKeyContractInstance' and instance.executable.type is 'contractExecutableStellarAsset'
+    panic make Error 'Cannot confirm the built-in Stellar Asset Contract.'
+  admins = instance.storage.filter (item) ->
+    key = scValToNative item.key
+    Array.isArray(key) and key.length is 1 and key[0] is 'Admin'
+  unless admins.length is 1
+    panic make Error 'Missing or ambiguous contract administrator.'
+  Address.fromScVal(admins[0].val).toString()
+
+# Include balances outside ordinary authorized trustlines when checking
+# outstanding supply. All arithmetic stays in integer base units.
+outstanding = (row,token,contract) ->
+  unless row.asset_code is token.getCode() and row.asset_issuer is token.getIssuer() and row.contract_id is contract
+    panic make Error 'Supply summary identifies a different asset.'
+  {authorized,authorized_to_maintain_liabilities,unauthorized} = row.balances
+  total = BigInt(0)
+  forEvery value in [authorized,authorized_to_maintain_liabilities,unauthorized,row.claimable_balances_amount,row.liquidity_pools_amount,row.contracts_amount]
+    total += BigInt toBaseUnits(value)
+  total
+
+# A testnet rehearsal is a point-in-time observation. Verify both
+# providers' networks before sharing the public lookup identifiers.
+audit = (project,proof,request = globalThis.fetch) ->
+  coin = normalize project
+  {issuer,treasury,recipient,gift,issueHash,giftHash} = proof
+  unless [issueHash,giftHash].every((hash) -> typeof hash is 'string' and /^[a-f0-9]{64}$/.test(hash))
+    panic make Error 'Use the two full testnet transaction hashes.'
+  token = asset coin.code,issuer
+  contract = token.contractId Networks.TESTNET
+  transfer = payment token,treasury,recipient,gift
+  ops = [Operation.payment({asset:token,destination:treasury,amount:coin.issue})]
+  keys = [
+    xdr.LedgerKey.account(make xdr.LedgerKeyAccount({accountId:accountId(issuer)}))
+    (make Contract(contract)).getFootprint()
+    lineKey(treasury,token)
+    lineKey(recipient,token)
+  ].map((key) -> key.toXDR('base64'))
+  call = (method,params) ->
+    body = JSON.stringify {jsonrpc:'2.0',id:1,method:method,params:params}
+    answer = waitForIt getJson(request,rpc,{method:'POST',body:body,headers:{'content-type':'application/json'}})
+    unless answer.result and not answer.error
+      panic make Error 'Testnet ledger read unavailable.'
+    answer.result
+  [network,root] = waitForIt Promise.all [call('getNetwork',{}),getJson(request,horizon + '/',{})]
+  unless network.passphrase is Networks.TESTNET and root.network_passphrase is Networks.TESTNET
+    panic make Error 'The audit requires Stellar testnet.'
+  [first,second,ledger,summary] = waitForIt Promise.all [
+    getJson(request,horizon + '/transactions/' + issueHash,{})
+    getJson(request,horizon + '/transactions/' + giftHash,{})
+    call('getLedgerEntries',{keys:keys})
+    getJson(request,horizon + '/assets?asset_code=' + coin.code + '&asset_issuer=' + issuer,{},yes)
+  ]
+  # Preserve an issuer's stronger thresholds. Compare the full encoded
+  # operation below so extra authorities or option changes cannot slip in.
+  atomicLock = coin.policy is 'limited-edition'
+  if atomicLock
+    lock = TransactionBuilder.fromXDR(first.envelope_xdr,Networks.TESTNET).operations[1]
+    unless lock and [lock.lowThreshold,lock.medThreshold,lock.highThreshold].every((n) -> Number.isInteger(n) and n >= 1)
+      panic make Error 'Missing positive issuer lock thresholds.'
+    ops.push Operation.setOptions({masterWeight:0,lowThreshold:lock.lowThreshold,medThreshold:lock.medThreshold,highThreshold:lock.highThreshold})
+  issued = inclusion first,issueHash,issuer,ops
+  given = inclusion second,giftHash,treasury,[transfer]
+  unless issued < given and Number.isSafeInteger(ledger.latestLedger) and ledger.latestLedger >= given and summary.ledger is ledger.latestLedger and summary.row._embedded.records.length is 1
+    panic make Error 'Refresh the ledger and supply evidence after the gift.'
+  read = (key) ->
+    entries = ledger.entries.filter (row) -> row.key is key
+    unless entries.length is 1 and entries[0].lastModifiedLedgerSeq <= ledger.latestLedger
+      panic make Error 'Missing or inconsistent ledger evidence.'
+    xdr.LedgerEntryData.fromXDR entries[0].xdr,'base64'
+  row = read(keys[0]).account
+  unless row.accountId.toXDR('base64') is accountId(issuer).toXDR('base64')
+    panic make Error 'Issuer account mismatch.'
+  admin = authority read(keys[1]).contractData,contract
+  thresholds = Array.from row.thresholds.value
+  locked = thresholds[0] is 0 and thresholds.slice(1).every((weight) -> weight >= 1) and row.signers.length is 0
+  cafe = balance read(keys[2]),treasury,token
+  holder = balance read(keys[3]),recipient,token
+  supply = outstanding summary.row._embedded.records[0],token,contract
+  unless supply is BigInt(positiveUnits(coin.issue)) and BigInt(toBaseUnits(cafe)) + BigInt(toBaseUnits(holder)) is supply and toBaseUnits(holder) is positiveUnits(gift)
+    panic make Error 'The observed supply or holder balances differ from the rehearsal.'
+  {
+    network:'testnet'
+    code:coin.code
+    issuer:issuer
+    treasury:treasury
+    recipient:recipient
+    issueHash:issueHash
+    giftHash:giftHash
+    issueLedger:issued
+    giftLedger:given
+    observedLedger:ledger.latestLedger
+    outstanding:fromBaseUnits(String(supply))
+    treasuryBalance:cafe
+    recipientBalance:holder
+    domain:row.homeDomain.toString()
+    contract:contract
+    admin:admin
+    thresholds:thresholds
+    alternateSigners:row.signers.length
+    lockedAtIssue:atomicLock
+    issuanceBlocked:locked and admin is issuer
+  }
+
+share {audit,authority,outstanding}

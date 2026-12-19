@@ -1,0 +1,67 @@
+# The public review starts with the exact creative brief. Neither account
+# settings nor checkboxes belong to the public MambaScript source file.
+grab {realpathSync} from 'node:fs'
+grab {createHash} from 'node:crypto'
+grab {stringify} from 'smol-toml'
+grab {site,readPublic,storyText} from './site'
+grab {readProject,sandbox} from './project'
+grab {load} from './storage'
+grab {checksum} from './journal'
+grab {walletPair} from './wallets'
+spud = require '../examples/spud/testnet.json'
+digest = (bytes) -> createHash('sha256').update(bytes).digest('hex')
+
+# Bind the actual story and decoded public PNG to the project. Include
+# the unmodified draft text so even a comment edit invalidates a review.
+qualification = (folder) ->
+  inspectDraft(folder,sandbox.issuer).report
+
+inspectDraft = (folder,issuer) ->
+  root = realpathSync folder
+  source = load root
+  coin = readProject source
+  bundle = site root,coin,issuer,'existing'
+  icon = bundle.files['penny/coin.png']
+  story = readPublic root,coin.story,16384
+  revision = checksum [digest(source),digest(story),digest(icon)]
+  holds = [
+    'Confirm authorship and permission to publish the story, artwork and marks.'
+    'Review who controls the treasury, allocation, distribution terms and obligations.'
+    'Bind fresh public accounts, fee and lock limits. Confirm in the issuer wallet.'
+  ]
+  if reserved(coin.site)
+    holds.unshift 'Choose a permanent public domain outside the rehearsal.'
+  if not coin.allocation or coin.policy is 'undecided'
+    holds.unshift 'Name the treasury and choose an issuance policy.'
+  report = {coin:coin,revision:revision,holds:holds,status:'held',authorized:no}
+  {report:report,bundle:bundle,prose:storyText(story,coin),story:story}
+
+reserved = (domain) -> domain is 'spud.mastersinhustle.com' or /[.](example|invalid|test|localhost|local)$/.test(domain)
+
+# Build only prelaunch metadata and the reviewed wallet icon. An explicit
+# public binding is required even to prepare these two files. Nothing is
+# uploaded or marked live. Never reuse the known rehearsal wallets.
+candidateFiles = (folder,bindings) ->
+  reviewedCandidate(folder,bindings).bundle
+
+reviewedCandidate = (folder,bindings) ->
+  {report,bundle,prose,story} = inspectDraft folder,bindings.issuer
+  {coin,revision} = report
+  {issuer,distributor} = walletPair coin,bindings
+  blocked = [sandbox.issuer,sandbox.distributor,spud.issuer,spud.treasury,spud.recipient,'GABQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQHGPC']
+  if [issuer,distributor].some((id) -> blocked.includes(id))
+    panic make Error 'Choose fresh accounts outside the rehearsal.'
+  unless bindings.network is 'mainnet' and bindings.revision is revision and bindings.domain is coin.site and not reserved(coin.site) and coin.allocation and coin.policy isnt 'undecided'
+    panic make Error 'Review the exact draft, public domain, allocation and issuance policy first.'
+  metadata = {
+    code:coin.code
+    issuer:issuer
+    status:'private'
+    name:coin.code
+    desc:coin.name + ' · Proposed issue. No public distribution has been approved.'
+    image:'https://' + coin.site + '/penny/coin.png'
+  }
+  bundle.files['.well-known/stellar.toml'] = stringify({VERSION:'2.7.0',CURRENCIES:[metadata]})
+  {bundle:bundle,report:report,prose:prose,story:story}
+
+share {reserved,qualification,candidateFiles,reviewedCandidate}

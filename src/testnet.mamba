@@ -1,0 +1,66 @@
+# Read-only provider for classic accounts. Public addresses go only to
+# Stellar's fixed Horizon testnet endpoint after both network checks pass.
+# RPC supplies classic inclusion fees separately from smart contract fees.
+grab {Networks} from '@stellar/stellar-sdk/base'
+grab {walletPair,quote} from './wallets'
+grab {normalize} from './project'
+horizon = 'https://horizon-testnet.stellar.org'
+rpc = 'https://soroban-testnet.stellar.org'
+
+# getJson(fetch, url, options) disables redirects and bounds the wait.
+# Only a real Horizon account-not-found result denotes an unfunded address.
+getJson = (request,url,options,accountRead = no) ->
+  options.signal = AbortSignal.timeout 8000
+  options.redirect = 'error'
+  attempt
+    response = waitForIt request(url,options)
+    body = waitForIt response.json()
+  onFail error
+    panic make Error 'Cannot read Stellar testnet. Check your connection and retry. No transaction was sent.'
+  if accountRead and response.status is 404 and body.type is 'https://stellar.org/horizon-errors/not_found'
+    body = null
+  otherwise unless response.ok and body
+    panic make Error 'Stellar testnet returned incomplete data. Retry the read before making a decision.'
+  if accountRead
+    return {row:body,ledger:Number(response.headers.get('latest-ledger'))}
+  body
+
+# No arbitrary methods or transaction payloads are exposed by the client.
+readRpc = (request,method) ->
+  body = JSON.stringify {jsonrpc:'2.0',id:1,method:method}
+  result = waitForIt getJson request,rpc,{method:'POST',headers:{'content-type':'application/json'},body:body}
+  unless result.result and not result.error
+    panic make Error 'Stellar RPC could not confirm the network or fees. Retry later.'
+  result.result
+
+# walletSnapshot(project, pair) only fetches public state. Use the actual
+# response ledger for both wallets. If a ledger closed between replies,
+# retry once rather than comparing mismatched states as one snapshot.
+walletSnapshot = (project,wallets,request) ->
+  coin = normalize project
+  pair = walletPair coin,wallets
+  [root,network] = waitForIt Promise.all [getJson(request,horizon + '/',{}),readRpc(request,'getNetwork')]
+  unless root.network_passphrase is Networks.TESTNET and network.passphrase is Networks.TESTNET
+    panic make Error 'Testnet identity could not be verified. No wallet address was sent.'
+  forEvery n in [1..2]
+    [a,b,history,stats] = waitForIt Promise.all [
+      getJson(request,horizon + '/accounts/' + pair.issuer,{},yes)
+      getJson(request,horizon + '/accounts/' + pair.distributor,{},yes)
+      getJson(request,horizon + '/ledgers?order=desc&limit=1',{})
+      readRpc(request,'getFeeStats')
+    ]
+    ledger = history._embedded?.records?[0]
+    if ledger and a.ledger is ledger.sequence and b.ledger is ledger.sequence
+      age = Date.now() - Date.parse(ledger.closed_at)
+      unless age >= -30000 and age <= 90000
+        panic make Error 'Testnet ledger is stale or the clock is wrong. Check the time and try again.'
+      return {passphrase:network.passphrase,ledger:ledger,stats:stats,issuer:a.row,distributor:b.row}
+  panic make Error 'Wallet data crossed ledger boundaries. Try the read again.'
+
+# Cost and release previews must inspect the same two account rows.
+checkWallets = (project,wallets,request = globalThis.fetch) ->
+  snapshot = waitForIt walletSnapshot(project,wallets,request)
+  report = quote project,wallets,snapshot
+  Object.assign report,{source:'testnet',closedAt:snapshot.ledger.closed_at}
+
+share {checkWallets,getJson,horizon,rpc,walletSnapshot}

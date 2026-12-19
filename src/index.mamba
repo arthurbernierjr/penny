@@ -1,0 +1,33 @@
+grab {seriesReport} from './series'
+grab {archiveRelease,replayArchive,recheckArchive} from './archive'
+grab {launchPublic,recoverPublic,releaseRegister} from './public-launch'
+grab {qualificationPage} from './qualification-page'
+grab {qualification,candidateFiles} from './qualification'
+grab {reviewPublic} from './public-review'
+# Public Penny API. One explicit testnet client serves MambaScript and
+# compiled Node consumers. Wallet and domain checks are explicit reads.
+grab {audit} from './audit'
+grab {give} from './gift'
+grab {signNext} from './signing'
+grab {recover} from './settlement'
+grab {account,asset,trustline,payment} from './classic'
+grab {toBaseUnits,fromBaseUnits} from './amount'
+grab {readProject,writeProject,preview} from './project'
+grab {quote} from './wallets'
+grab {checkWallets} from './testnet'
+grab {verifySite} from './inspect'
+grab {handler} from './hosting'
+grab {sampleReceipt} from './receipt'
+grab {site,rehearsalSite} from './site'
+grab {sampleWallets} from './sample'
+grab {exampleRelease,previewRelease,reviewRelease,checkRelease} from './release'
+grab {plan,review} from './plan'
+
+# stellar({network:'testnet'}) keeps network selection deliberate.
+# A production profile cannot fall back to a rehearsal silently.
+stellar = (options) ->
+  unless options and options.network is 'testnet'
+    panic make TypeError 'Choose Stellar testnet. Public-network operations are disabled.'
+  Object.freeze {audit,rehearsalSite,give,signNext,recover,sampleReceipt,exampleRelease,previewRelease,reviewRelease,checkRelease,site,handler,verifySite,account,asset,trustline,payment,plan,review,preview,quote,checkWallets,sampleWallets,toBaseUnits,fromBaseUnits}
+
+share {seriesReport,archiveRelease,replayArchive,recheckArchive,launchPublic,recoverPublic,releaseRegister,qualificationPage,qualification,candidateFiles,reviewPublic,stellar,readProject,writeProject,toBaseUnits,fromBaseUnits}

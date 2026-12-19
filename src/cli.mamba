@@ -1,0 +1,241 @@
+grab {seriesCommand} from './series'
+grab {launchCommand} from './launch-ui'
+# Penny's guided entry point. A folder is opened as data only. A saved
+# project can always be reviewed without a terminal, a key or a connection.
+grab {qualification} from './qualification'
+grab {signCommand} from './sign-ui'
+grab {releaseCommand,releaseGuide} from './release-ui'
+grab {siteCommand,siteGuide} from './site-ui'
+grab {walletCommand,walletGuide} from './wallet-ui'
+grab {resolve,dirname,basename,sep} from 'node:path'
+grab {mkdirSync,realpathSync,existsSync} from 'node:fs'
+grab {terminal,cancelled} from './terminal'
+grab {load,save} from './storage'
+grab {labels,policies,validate,readProject,writeProject,preview} from './project'
+
+{version} = require '../package.json'
+
+# Only emit known hints. Exceptions from providers can carry private URLs.
+launchHint = (error) ->
+  hints = new Map([
+    ['Set PENNY_STELLAR_RPC to your trusted HTTPS Stellar mainnet RPC URL.','Check PENNY_STELLAR_RPC. Use a trusted HTTPS provider.']
+    ['Choose a permanent domain, treasury and policy. Run penny qualify first.','Review the domain, allocation and policy with penny qualify.']
+    ['Fee ceiling, issuer balance at risk or reserve exceeds the approved budget.','Review the fee, reserve and issuer balance. The approved budget was exceeded.']
+    ['Launch evidence changed or expired. Hold this issue.','Evidence changed or the review expired. Keep the original folder.']
+    ['Public evidence failed. Check both networks, ledger freshness, issuer history, supply, contract and hosted files.','Check provider networks, ledger freshness, history and hosted files.']
+  ])
+  hints.get(error.message) or 'Check the original project, account details, amounts and journal.'
+
+usage = 'Penny · Stellar meme coins\n  penny --version          Print the installed version\n  penny series <folder> [--json] Check local drafts and archived issues\n  penny archive <folder> --json Export a completed opening offline\n  penny next <from> <new> Start a separate draft with the previous quantity suggested\n  penny new <folder>      Create a draft\n  penny [folder]          Open or create a draft\n  penny review [folder]   Read only. Add --json for the SDK preview.\n  penny launch <folder> --stage      Prepare private metadata locally\n  penny launch <folder> --mainnet   Review one real issue with a separate wallet\n  penny recover-public <folder> --json   Reconcile a public issue and check the site\n  penny qualify [folder]  Check the public brief offline. Add --json for details.\n  penny consequences [folder] [--sample | --testnet] [--json]  Expired preview\n  penny sign [folder] --testnet  Review and sign one step with a separate wallet\n  penny gift [folder] --testnet  Approve a separate treasury transfer\n  penny recover-gift [folder]  Check a gift without resending\n  penny recover [folder]  Look up a saved testnet transaction without resending\n  penny site [folder] [--sample | --sunny | --ink | --existing | --verify]\n  penny wallets [folder]  Check balances, fees and reserves\n                          --sample | --prepared | --testnet   [--json]'
+banner = [
+  '  █▀█  █▀▀  █▄ █  █▄ █  █ █'
+  '  █▀▀  ██▄  █ ▀█  █ ▀█   █ '
+  '  CODE COME UP   /   STELLAR'
+]
+hints = {
+  name:'e.g. Emotional Support Potatoes'
+  code:'SPUD · 1 to 12 letters or digits'
+  issue:'e.g. 104 · no commas'
+  allocation:'e.g. Goat Cafe treasury · optional'
+  image:'art/spud.png · optional'
+  story:'story.md · optional'
+  site:'spud.example · optional'
+}
+policyLabels = ['Decide later','Limited edition · request a permanent cap','Replenishable · keep issuance open']
+
+# promptField(ui, 'issue', draft) retries only the mistaken entry and
+# keeps the current value on Enter. No expression is ever evaluated.
+promptField = (ui,key,data,previousCoin) ->
+  if key is 'policy'
+    index = policies.indexOf(data.policy)
+    selected = waitForIt ui.choose labels.policy,policyLabels,index
+    return policies[selected]
+  hint = data[key] or hints[key]
+  accepted = no
+  until accepted
+    answer = waitForIt ui.ask labels[key] + ' [' + hint + ']'
+    value = if answer is '-' then '' otherwise answer or data[key] or ''
+    attempt
+      dataValue = validate key,value
+      if previousCoin and key in ['name','code','site'] and dataValue and dataValue.toLowerCase() is previousCoin[key].toLowerCase()
+        panic make Error 'Choose a different ' + labels[key].toLowerCase() + ' for this draft.'
+      accepted = yes
+    onFail error
+      ui.say '  ! ' + error.message
+  dataValue
+
+# summary shows what is actually encoded and separates unverified promises.
+# The website is only a domain reference until the publishing phase.
+summary = (ui,result) ->
+  {project,payment} = result
+  ui.say '\n  ' + ui.gold(project.name + '   /   ' + project.code)
+  ui.say '  Initial issue      ' + project.issue + ' ' + project.code + '  ·  ' + payment.raw + ' raw units'
+  ui.say '  First recipient    ' + (project.allocation or 'Undecided')
+  ui.say '  Issuance plan      ' + policyLabels[policies.indexOf(project.policy)]
+  ui.say '  Logo               ' + (project.image or 'Add later')
+  ui.say '  Story              ' + (project.story or 'Add later')
+  ui.say '  Website            ' + (project.site or 'Add later')
+  ui.say '\n  ' + ui.gold('OFFLINE   /   UNSIGNED   /   EXPIRED')
+  ui.say '  Testnet payment to a sample account. Supply cap unverified.'
+  ui.say '  No wallet, website or funds have been touched.'
+  ui.say '  Hash  ' + payment.digest
+
+# guide starts in creation mode for an empty folder, or review mode for
+# saved projects. Selecting Edit changes one field without starting over.
+guide = (dir,original,ui,io,previousCoin = null) ->
+  ui.say ui.gold(banner.join('\n'))
+  ui.say '\n  Public draft · never enter a secret or a recovery phrase.'
+  ui.say '  Enter keeps saved values. Type - to clear or /cancel to exit.'
+  keys = Object.keys labels
+  if original is null
+    data = {policy:'undecided'}
+    if previousCoin
+      ui.say '  Fresh draft · only the quantity is suggested. Choose a new name, code and domain.'
+      ui.say '  No account, receipt, approval, policy, story or artwork will be copied.'
+      data.issue = previousCoin.issue
+    forEvery key in keys
+      data[key] = waitForIt promptField(ui,key,data,previousCoin)
+    changed = yes
+  otherwise
+    data = Object.assign {},readProject(original)
+    changed = no
+  action = 1
+  while action in [1,3,4,5]
+    result = preview data
+    summary ui,result
+    first = if changed then 'Save penny.mamba' otherwise 'Done'
+    action = waitForIt ui.choose 'Your draft',[first,'Edit one field','Cancel without saving','Check wallets and costs','Prepare or check a website','Preview every consequence']
+    if action in [3,4,5]
+      attempt
+        if action is 3
+          waitForIt walletGuide(ui,result.project,null,no,io)
+        otherwise if action is 5
+          decision = waitForIt releaseGuide(ui,result.project,io,null,no)
+          return 3 if decision is 3
+        otherwise if changed
+          ui.say '  Save the project first so the website matches the saved draft.'
+        otherwise
+          waitForIt siteGuide(ui,dir,result.project,io)
+      onFail error
+        panic error if error is cancelled
+        ui.say '  ! ' + error.message
+    if action is 1
+      index = waitForIt ui.choose 'Choose a field',Object.values(labels)
+      key = keys[index]
+      data[key] = waitForIt promptField(ui,key,data,previousCoin)
+      changed = yes
+  panic cancelled if action is 2
+  if changed
+    if previousCoin
+      # Exclusive creation prevents an intervening writer from supplying
+      # an old journal or files between the review and the save.
+      mkdirSync dir
+    text = writeProject data,original
+    readProject text
+    save dir,original,text
+    ui.say '  ✓ Saved penny.mamba. Run penny . inside the folder to reopen.'
+  0
+
+# run(args, io) allows the executable and in-process tests to share the
+# same argument parsing, output, cancellation and cleanup paths.
+run = (args,io) ->
+  if args[0] in ['--version','-v']
+    io.stdout.write version + '\n'
+    return 0
+  if args.some((arg) -> arg in ['--help','-h'])
+    io.stdout.write usage + '\n'
+    return 0
+  if args[0] in ['series','archive']
+    return seriesCommand args,io
+  json = args.includes '--json'
+  qualify = args[0] is 'qualify'
+  reviewOnly = qualify or args[0] is 'review'
+  following = args[0] is 'next'
+  create = args[0] is 'new'
+  wallets = args[0] is 'wallets'
+  if following and (args.length isnt 3 or args.slice(1).some((value) -> not value or value.startsWith('-')))
+    io.stderr.write usage + '\n'
+    return 2
+  rest = if following then args.slice(2) otherwise args.slice(Number(reviewOnly or create or wallets))
+  if json and (reviewOnly or wallets)
+    rest = rest.filter (value) -> value isnt '--json'
+  if wallets
+    modes = rest.filter (value) -> value in ['--sample','--prepared','--testnet']
+    if modes.length > 1 or json and not modes.length
+      io.stderr.write usage + '\n'
+      return 2
+    mode = modes[0]
+    rest = rest.filter (value) -> value isnt mode
+  if args[0] in ['launch','recover-public']
+    attempt
+      return waitForIt launchCommand(args,io)
+    onFail error
+      if error is cancelled
+        io.stderr.write '  Cancelled. No issue requested.\n'
+        return 130
+      io.stderr.write '  Public launch stopped. ' + launchHint(error) + ' If you reached the wallet, use penny recover-public <folder> --json. Never repeat the issue.\n'
+      return 1
+  if args[0] in ['site','consequences','sign','recover','gift','recover-gift']
+    attempt
+      if args[0] in ['sign','recover','gift','recover-gift']
+        return waitForIt signCommand(args,io)
+      command = if args[0] is 'site' then siteCommand otherwise releaseCommand
+      status = waitForIt command(args.slice(1),io)
+      return status
+    onFail error
+      if error is cancelled
+        io.stderr.write '  Cancelled. Nothing staged.\n'
+        return 130
+      io.stderr.write '  Penny · ' + error.message + '\n'
+      return 1
+  if rest.length > 1 or (create and not rest[0]) or (rest[0] or '').startsWith('-')
+    io.stderr.write usage + '\n'
+    return 2
+  dir = resolve(rest[0] or '.')
+  attempt
+    recipe = null
+    if following
+      source = realpathSync args[1]
+      dir = resolve(realpathSync(dirname(dir)),basename(dir))
+      if existsSync(dir) or dir.startsWith(source + sep)
+        panic make Error 'Choose a new folder outside the previous project.'
+      recipe = readProject load(source)
+    previous = load dir
+    if create and previous isnt null
+      panic make Error 'This folder already has penny.mamba. Open it with penny <folder>.'
+    if reviewOnly or wallets
+      if previous is null
+        panic make Error 'No penny.mamba here. Run penny . to start.'
+      if wallets
+        status = waitForIt walletCommand(io,readProject(previous),mode,json)
+        return status
+      if qualify
+        sheet = qualification dir
+        if json
+          io.stdout.write JSON.stringify(sheet) + '\n'
+        otherwise
+          io.stdout.write '  PENNY  /  PUBLIC LAUNCH ON HOLD  /  OFFLINE\n  ' + sheet.coin.name + ' · ' + sheet.coin.issue + ' ' + sheet.coin.code + '\n  Revision ' + sheet.revision + '\n  • ' + sheet.holds.join('\n  • ') + '\n'
+        return 3
+      result = preview readProject(previous)
+      if json
+        io.stdout.write JSON.stringify(result) + '\n'
+      otherwise
+        summary {say:((msg) -> io.stdout.write(msg + '\n')),gold:((msg) -> msg)},result
+      return 0
+    ui = terminal io.stdin,io.stdout,not Object.hasOwn(io.env,'NO_COLOR')
+    attempt
+      status = waitForIt guide(dir,previous,ui,io,recipe)
+      return status
+    regardless
+      ui.close()
+  onFail error
+    if error is cancelled
+      io.stderr.write '  Cancelled. Nothing saved.\n'
+      return 130
+    io.stderr.write '  Penny · ' + error.message + '\n'
+    return 1
+
+share {run}
+
+if require.main is module
+  run(process.argv.slice(2),process).then (status) -> process.exitCode = status

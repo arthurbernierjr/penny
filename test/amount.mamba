@@ -1,0 +1,92 @@
+# Check Stellar's seven-place arithmetic with known integers, adjacent
+# large values, invalid input and independently decoded SDK operations.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {toBaseUnits,fromBaseUnits,stellar} from '..'
+accounts = require '../examples/spud/accounts.mamba'
+
+# Compare literal expected values, including cases where Number loses a unit.
+test 'Exact decimal scale from zero through the maximum signed payment', ->
+  pairs = [
+    ['0','0']
+    ['0.0000001','1']
+    ['0.000001','10']
+    ['0.05','500000']
+    ['0.125','1250000']
+    ['1.01','10100000']
+    ['104','1040000000']
+    ['1000000','10000000000000']
+    ['900719925.4740992','9007199254740992']
+    ['900719925.4740993','9007199254740993']
+    ['922337203685.4775807','9223372036854775807']
+  ]
+  forEvery [display,raw] in pairs
+    assert.equal toBaseUnits(display),raw
+    assert.equal fromBaseUnits(raw),display
+  forEvery display in ['0.1','0.10','0.1000000']
+    assert.equal toBaseUnits(display),'1000000'
+
+# Check raw XDR amounts at every bit position, independent of Penny's
+# decoder. This also covers the SDK's handling of long decimal strings.
+test 'The SDK encodes adjacent amounts across the entire positive int64 range', ->
+  client = stellar {network:'testnet'}
+  forEvery bit in [0..62]
+    power = BigInt(2) ** BigInt(bit)
+    forEvery raw in [power,power + BigInt(1),power * BigInt(2) - BigInt(1)]
+      issue = fromBaseUnits String(raw)
+      plan = client.plan {name:'Boundary',code:'BOUNDARYCASE',issue:issue},accounts
+      {TransactionBuilder,Networks} = require '@stellar/stellar-sdk/base'
+      tx = TransactionBuilder.fromXDR plan.xdr,Networks.TESTNET
+      assert.equal tx.toEnvelope().v1.tx.operations[0].body.paymentOp.amount,raw
+      assert.equal client.review(plan,{name:'Boundary',code:'BOUNDARYCASE',issue:issue},accounts).raw,String(raw)
+
+# Numeric coercion, rounding and truncation are never acceptable here.
+test 'No silent changes to the promised amount', ->
+  forEvery input in [null,undefined,0,1.5,BigInt(5),{},'','01',' 1','1 ','1e3','1,000','-1','+2','.2','1.','1\n','1'.repeat(1000000)]
+    assert.throws (-> toBaseUnits(input)),TypeError
+  forEvery input in ['0.00000001','1.00000000','4.99000001','0.000000000000000001']
+    assert.throws (-> toBaseUnits(input)),/seven/
+  forEvery input in ['922337203685.4775808','922337203686','9007199254740993']
+    assert.throws (-> toBaseUnits(input)),/exceed/
+  forEvery input in [null,5,'','1.1','-1',' 1','1e2','00','0'.repeat(20)]
+    assert.throws (-> fromBaseUnits(input)),TypeError
+  assert.throws (-> fromBaseUnits('9223372036854775808')),RangeError
+
+# Use independent BigInt division and remainder as a reference for the
+# optimized digit path. Exercise both sides of each decimal boundary and
+# a reproducible spread of amounts above Number's safe integer range.
+test 'Scale and format agree with integer arithmetic across 63 bits', ->
+  scale = BigInt(10000000)
+  top = BigInt('9223372036854775807')
+  compare = (raw) ->
+    whole = String(raw / scale)
+    fraction = String(raw % scale).padStart(7,'0')
+    full = whole + '.' + fraction
+    canonical = full.replace(/0+$/,'').replace(/[.]$/,'')
+    assert.equal fromBaseUnits(String(raw)),canonical
+    assert.equal toBaseUnits(canonical),String(raw)
+    assert.equal toBaseUnits(full),String(raw)
+  compare BigInt(0)
+  compare top
+  forEvery i in [0..18]
+    boundary = BigInt(10) ** BigInt(i)
+    forEvery step in [-1,0,1]
+      compare boundary + BigInt(step)
+  value = BigInt(104)
+  forEvery i in [1..4096]
+    value = (value * BigInt('6364136223846793005') + BigInt(1)) % (top + BigInt(1))
+    compare value
+
+# Padded inputs are valid in decimal form only. Keep rejecting too much
+# precision before any trailing zeros are removed, even near the ceiling.
+test 'Only fractional padding is optional and never changes a unit', ->
+  forEvery places in [1..7]
+    assert.equal toBaseUnits('10.' + '0'.repeat(places)),'100000000'
+    assert.equal toBaseUnits('0.' + '0'.repeat(places)),'0'
+    assert.equal toBaseUnits('0.' + '0'.repeat(places - 1) + '1'),'1' + '0'.repeat(7 - places)
+  forEvery bad in ['922337203685.47758070','0.00000000','12.00400000']
+    assert.throws (-> toBaseUnits(bad)),/seven/
+  forEvery bad in ['922337203685.5','922337203686.0','1000000000000.01','9'.repeat(64)]
+    assert.throws (-> toBaseUnits(bad)),/exceed/
+  forEvery bad in ['9999999999999999999','9223372036854775808']
+    assert.throws (-> fromBaseUnits(bad)),/exceed/

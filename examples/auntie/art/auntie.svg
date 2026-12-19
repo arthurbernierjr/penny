@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240">
+<title>Auntie’s Wi-Fi</title>
+<g stroke="#251928" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
+<circle cx="120" cy="125" r="108" fill="#9d2457"/>
+<circle cx="120" cy="116" r="106" fill="#ffaacc"/>
+<circle cx="120" cy="116" r="95" stroke="#9d2457" stroke-width="3.5" stroke-dasharray="1 8.948" fill="none"/>
+<path d="M52 95Q120 35 188 95M73 112q47-41 94 0m-74 16q27-24 54 0" fill="none" stroke-width="11"/><path d="M120 184 98 162c-20-23 6-39 22-20 16-19 42-3 22 20Z" fill="#fff6d3"/>
+</g></svg>

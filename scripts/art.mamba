@@ -1,0 +1,13 @@
+# Reproduce the transparent wallet icon from the original SPUD vector.
+# Run from the checkout root. Chromium lays out the curved lettering at 4x.
+grab {chromium} from 'playwright'
+grab {pathToFileURL} from 'node:url'
+draw = ->
+  browser = waitForIt chromium.launch()
+  attempt
+    page = waitForIt browser.newPage {viewport:{width:240,height:240},deviceScaleFactor:4}
+    waitForIt page.goto pathToFileURL('examples/spud/art/spud.svg').href
+    waitForIt page.screenshot {path:'examples/spud/art/spud.png',omitBackground:yes}
+  regardless
+    waitForIt browser.close()
+draw()

@@ -1,0 +1,5 @@
+# The show, test suite and benchmark consume the same ordered classroom
+# records. Episode 53 begins a separate EVM series. No assets are bridged.
+solana = require './solana.mamba'
+base = require './base.mamba'
+share solana.concat(base)

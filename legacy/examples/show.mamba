@@ -1,0 +1,9 @@
+# Run from the project root. The presenter has no file or terminal access.
+# Supply the one readable claim, and keep output plain when redirected.
+grab {readFileSync} from 'node:fs'
+grab {lesson} from '../dist/lesson'
+coins = require './coins/index.mamba'
+loadClaim = -> readFileSync 'examples/penny.mamba','utf8'
+result = lesson process.argv.slice(2),coins,loadClaim,Boolean(process.stdout.isTTY and not process.env.NO_COLOR)
+process.exitCode = result.code
+process[result.code is 0 and 'stdout' or 'stderr'].write result.text + '\n'

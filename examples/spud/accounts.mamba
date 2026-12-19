@@ -1,0 +1,8 @@
+# Invented test data. These are checksummed encodings of repeated bytes,
+# which can coincide with active accounts. Never fund these addresses.
+accounts =
+  issuer: 'GAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQDZ7H'
+  distributor: 'GABAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEJXA'
+  sequence: '10'
+
+share accounts

@@ -1,0 +1,129 @@
+# SPUD release qualification. Real Stellar SDK, disposable signers,
+# simulated public providers. A successful review can never send funds.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {spawnSync} from 'node:child_process'
+grab {appendFileSync,existsSync,writeFileSync,readFileSync} from 'node:fs'
+grab {Networks,TransactionBuilder,Keypair} from '@stellar/stellar-sdk/base'
+grab {create} from './support/public.mamba'
+grab {construct,inspect} from '../dist/public-wire'
+grab {qualification,qualificationPage,candidateFiles} from '..'
+proof = require '../examples/spud/testnet.json'
+
+test '001 · offline checklist never approves the SPUD rehearsal', (t) ->
+  folder = 'examples/spud'
+  result = qualification folder
+  assert.equal result.status,'held'
+  forEvery args in [[],['--json']]
+    child = spawnSync process.execPath,['dist/cli.js','qualify',folder].concat(args),{encoding:'utf8'}
+    assert.equal child.status,3
+    assert.ok child.stdout.includes(result.revision)
+  page = qualificationPage folder
+  assert.equal page.files['.well-known/stellar.toml'],undefined
+  assert.ok page.files['index.html'].includes(result.revision)
+  s = create t
+  forEvery change in [{issuer:proof.treasury},{distributor:proof.recipient},{issuer:proof.issuer}]
+    assert.throws (-> candidateFiles(s.folder,Object.assign({},s.terms,change))),/fresh accounts/
+  forEvery change in [{network:'testnet'},{revision:'old'},{domain:'another.org'}]
+    assert.throws (-> candidateFiles(s.folder,Object.assign({},s.terms,change))),/exact draft/
+  appendFileSync s.folder + '/story.md','\n\nAnother paragraph.'
+  assert.throws (-> candidateFiles(s.folder,s.terms)),/exact draft/
+  file = s.folder + '/penny.mamba'
+  writeFileSync file,readFileSync(file,'utf8').replace('limited-edition','undecided')
+  assert.ok qualificationPage(s.folder).files['index.html'].includes('Assume more')
+  writeFileSync file,readFileSync(file,'utf8').replace('Goat Cafe treasury','')
+  assert.ok qualificationPage(s.folder).files['index.html'].includes('Choose a treasury')
+
+test '001 · independently reconstruct public XDR, including the optional atomic lock', (t) ->
+  s = create t
+  forEvery policy in ['limited-edition','replenishable']
+    intent = {issuer:s.terms.issuer,distributor:s.terms.distributor,issue:'104',code:'SPUD',policy:policy,current:'11',rate:'100',expires:1}
+    body = construct intent
+    digest = inspect body,intent
+    tx = TransactionBuilder.fromXDR body,Networks.PUBLIC
+    assert.equal digest,Buffer.from(tx.hash()).toString('hex')
+    assert.notEqual digest,Buffer.from(TransactionBuilder.fromXDR(body,Networks.TESTNET).hash()).toString('hex')
+    assert.equal tx.operations.length,(if policy is 'limited-edition' then 2 otherwise 1)
+    assert.equal tx.operations[0].amount,'104.0000000'
+    assert.equal tx.signatures.length,0
+    forEvery patch in [{issue:'24'},{rate:'101'},{current:'12'},{expires:2},{distributor:Keypair.random().publicKey()}]
+      changed = construct Object.assign({},intent,patch)
+      assert.throws (-> inspect(changed,intent)),/differs/
+
+test '001 · public review needs fresh wallet proof and never shares payment bytes', (t) ->
+  forEvery policy in ['limited-edition','replenishable']
+    s = create t,policy
+    lock = policy is 'limited-edition'
+    if not lock
+      s.terms.maxLockedXlm = '0'
+    result = waitForIt s.run()
+    assert.equal result.authorized,no
+    assert.equal result.review.atRiskXlm,(if lock then '2' otherwise '0')
+    assert.equal result.review.feeXlm,(if lock then '0.00002' otherwise '0.00001')
+    assert.equal result.review.sequence,'12'
+    assert.match s.message,/^PENNY REVIEW ONLY/
+    assert.doesNotMatch JSON.stringify(result),/"xdr"|"signature"|PENNY REVIEW ONLY/i
+    assert.equal existsSync(s.folder + '/.penny'),no
+    old = s.signature
+    s.adapters.confirm = -> old
+    waitForIt assert.rejects(s.run(),/Fresh issuer/)
+
+test '001 · reject stale, incomplete, substituted and previously used evidence before the wallet', (t) ->
+  s = create t
+  # Every changed input below should fail independently.
+  reject = (row,field,value,pattern) ->
+    saved = row[field]
+    row[field] = value
+    waitForIt assert.rejects(s.run(),pattern)
+    row[field] = saved
+  forEvery change in [[s,'cross',yes],[s,'net',Networks.TESTNET],[s,'down',yes],[s,'badKey','substitute'],[s.ledger,'closed_at','2000-01-01'],[s.asset,'contracts_amount','0.0000001'],[s.files,'penny/coin.png','wrong'],[s.ops,1,{type:'payment'}]]
+    waitForIt reject(change[0],change[1],change[2],/Public evidence/)
+  s.ops.length = 0
+  waitForIt assert.rejects(s.run(),/Public evidence/)
+  s.ops.push {type:'create_account',account:s.terms.issuer}
+  forEvery change in [[s,'admin',s.terms.distributor],[s.a,'home_domain','other.org'],[s.a,'subentry_count',1],[s.b,'signers',[]],[s.a,'signers',s.a.signers.concat(s.b.signers)],[s.a.flags,'auth_required',yes],[s.a.flags,'auth_revocable',yes],[s.a.flags,'auth_clawback_enabled',yes]]
+    waitForIt reject(change[0],change[1],change[2],/dedicated issuer/)
+  forEvery change in [['is_authorized',no],['limit','103.9999999'],['balance','1'],['buying_liabilities','1'],['selling_liabilities','1'],['is_clawback_enabled',yes]]
+    waitForIt reject(s.line,change[0],change[1],/funded treasury/)
+  waitForIt reject(s.terms,'maxFeeXlm','0.0000199',/budget/)
+  waitForIt reject(s.terms,'maxLockedXlm','1.9999999',/budget/)
+  waitForIt reject(s.a.balances[0],'balance','1',/budget/)
+  assert.equal s.calls,0
+
+test '001 · wallet rejection, masked errors and an intervening sequence change stop review', (t) ->
+  s = create t
+  sign = s.adapters.confirm
+  s.adapters.confirm = -> null
+  waitForIt assert.rejects(s.run(),/Fresh issuer/)
+  s.adapters.confirm = -> panic make Error 'DO-NOT-LOG'
+  waitForIt assert.rejects(s.run(),{message:'Wallet review interrupted. Nothing submitted.'})
+  s.adapters.confirm = (message) ->
+    s.a.sequence = '12'
+    sign message
+  waitForIt assert.rejects(s.run(),/expired or changed/)
+  s.adapters.rpc = -> panic make Error 'DO-NOT-LOG'
+  waitForIt assert.rejects(s.run(),/^Error: Public evidence failed[^!]*files[.]$/)
+
+test 'A longer asset code must have an alphanum12 trustline', (t) ->
+  s = create t,'limited-edition','SPUDS'
+  assert.equal (waitForIt s.run()).review.project.code,'SPUDS'
+  s.line.asset_type = 'credit_alphanum4'
+  waitForIt assert.rejects(s.run(),/funded treasury/)
+
+# Keep evidence current throughout a simulated three-minute wallet
+# interaction. Even a valid new proof must not outlive the bounded review.
+test '001 · a slow wallet or a changed fee quote invalidates the review', (t) ->
+  s = create t
+  now = Date.now()
+  t.mock.method Date,'now',-> now
+  sign = s.adapters.confirm
+  s.adapters.confirm = (message) ->
+    now += 181000
+    s.ledger.closed_at = (make Date(now)).toISOString()
+    sign message
+  waitForIt assert.rejects(s.run(),/expired or changed/)
+  s.terms.maxFeeXlm = '0.0001'
+  s.adapters.confirm = (message) ->
+    s.rate = '101'
+    sign message
+  waitForIt assert.rejects(s.run(),/expired or changed/)

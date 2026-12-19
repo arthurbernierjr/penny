@@ -1,0 +1,92 @@
+[
+  {
+    "episode": 1,
+    "folder": "spud",
+    "code": "SPUD",
+    "kind": "draft",
+    "pin": "e6a2b123446cf02e42f4a8114af50746d8067a87a435ff8bef14dbf574a4d971",
+    "steps": null,
+    "recovery": ""
+  },
+  {
+    "episode": 2,
+    "folder": "local",
+    "code": "LOCAL",
+    "kind": "draft",
+    "pin": "e2c2713c2108fb032a052cc1cb0398d0c39bd8d3bf5659fda0217bb905e0629d",
+    "steps": 9,
+    "recovery": ""
+  },
+  {
+    "episode": 3,
+    "folder": "tabs",
+    "code": "TABS",
+    "kind": "draft",
+    "pin": "e1a1023d58cd8f42add1851bb59e37eddff5701a451f61cae19e88e838cdc457",
+    "steps": 9,
+    "recovery": ""
+  },
+  {
+    "episode": 4,
+    "folder": "semi",
+    "code": "SEMI",
+    "kind": "draft",
+    "pin": "1a662d8d98c05b30c0004a8515ee2c944a9c787e3c8452d94ab5c3ac63d57f63",
+    "steps": 9,
+    "recovery": ""
+  },
+  {
+    "episode": 5,
+    "folder": "sync",
+    "code": "SYNC",
+    "kind": "draft",
+    "pin": "dd45e29e9814923ce5522b4b1fbe0d1a7aad8d3b38595d96047e0756302f21f9",
+    "steps": 9,
+    "recovery": ""
+  },
+  {
+    "episode": 6,
+    "folder": "auntie",
+    "code": "AUNTIE",
+    "kind": "draft",
+    "pin": "bf7ddf5eb5f96de1715dace439750f5ff270c2ec6cd62775d80f2a33310a8b44",
+    "steps": 9,
+    "recovery": ""
+  },
+  {
+    "episode": 7,
+    "folder": "cord",
+    "code": "CORD",
+    "kind": "draft",
+    "pin": "94ad55928801b70f969fef7dbb9b6909ebc99b50d12783a41e888e7db9811d7b",
+    "steps": 9,
+    "recovery": ""
+  },
+  {
+    "episode": 8,
+    "folder": "rtfm",
+    "code": "RTFM",
+    "kind": "draft",
+    "pin": "37b20bb6d03433523021a3b17f8932df32cc3112e863e298d7c4c60aa63c5c86",
+    "steps": 9,
+    "recovery": ""
+  },
+  {
+    "episode": 9,
+    "folder": "friday",
+    "code": "FRIDAY",
+    "kind": "draft",
+    "pin": "49d1e45bb596075ca59376ab3ed150670cb7435fb28196dc2c0fb5af178106df",
+    "steps": 9,
+    "recovery": ""
+  },
+  {
+    "episode": 10,
+    "folder": "plate",
+    "code": "PLATE",
+    "kind": "draft",
+    "pin": "c4c3ca641f475f965776436ce0fbd51b2732d7c8c2b37b19120ed32ac28ad4bb",
+    "steps": 9,
+    "recovery": ""
+  }
+]

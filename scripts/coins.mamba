@@ -1,0 +1,17 @@
+# Render the nine original SVG badges on transparent canvases at 4x.
+# Each file is developer-authored, and no arbitrary project path is loaded.
+grab {chromium} from 'playwright'
+grab {pathToFileURL} from 'node:url'
+grab {episodes} from './episodes.mamba'
+
+draw = ->
+  browser = waitForIt chromium.launch()
+  attempt
+    page = waitForIt browser.newPage {viewport:{width:240,height:240},deviceScaleFactor:4}
+    forEvery slug in episodes
+      stem = 'examples/' + slug + '/art/' + slug
+      waitForIt page.goto pathToFileURL(stem + '.svg').href
+      waitForIt page.screenshot {path:stem + '.png',omitBackground:yes}
+  regardless
+    waitForIt browser.close()
+draw()

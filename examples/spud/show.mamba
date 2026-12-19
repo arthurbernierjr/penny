@@ -1,0 +1,21 @@
+# Run npm run show for an offline rehearsal. The same SDK calls work from
+# a MambaScript application. The public file is read as inert text.
+grab {stellar,readProject} from '../../dist'
+grab {readFileSync} from 'node:fs'
+coin = readProject readFileSync(__dirname + '/penny.mamba','utf8')
+client = stellar {network:'testnet'}
+report = client.preview(coin).payment
+
+console.log 'PENNY  /  001    ' + coin.name
+console.log 'Offline preview · Stellar testnet · expired · unsigned'
+console.log ''
+console.log 'Proposed payment    ' + client.fromBaseUnits(report.raw) + ' ' + report.code
+console.log 'Raw units           ' + report.raw
+console.log 'Issuer              ' + report.issuer
+console.log 'Goat Cafe treasury  ' + report.distributor
+console.log 'Sequence            ' + report.sequence
+console.log 'Transaction hash    ' + report.digest
+console.log ''
+console.log 'Can someone make another potato?'
+console.log 'Unknown. This payment contains no issuer lock or proof of a supply cap.'
+console.log 'Nothing was signed, submitted or published.'

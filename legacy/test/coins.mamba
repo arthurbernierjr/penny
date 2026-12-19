@@ -1,0 +1,34 @@
+# Acceptance suite. Exercise every episode against the public build without
+# a network, wallet or secrets. Check the series as well as each answer.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {review} from '../dist'
+coins = require '../examples/coins/index.mamba'
+
+# Keep the two chains independent even when two episodes share an amount.
+test '104 unique projects, with 52 lessons per path', ->
+  assert.equal coins.length,104
+  ids = make Set coins.map((item) -> item.claim.asset)
+  assert.equal ids.size,104
+  assert.equal coins.filter((item) -> item.claim.network is 'base-sepolia').length,52
+
+# Register each case with its own binding. A failure names the episode.
+exercise = (item,i) ->
+  test (i + 1) + ' · ' + item.name, ->
+    result = review item.claim,item.facts
+    assert.equal result.mode,'offline'
+    assert.equal result.supply,item.expected.supply
+    assert.equal result.issuance,item.expected.issuance
+    assert.equal result.asset,item.claim.asset
+exercise item,i forEvery item,i in coins
+
+# The original field guide asks viewers to change 104 to 24. Keep the
+# observed mints intact. Neither of them matches the new claim.
+test 'Two potatoes and a 24 SPUD remix', ->
+  [a,b] = coins
+  assert.equal review(a.claim,a.facts).observedUnits,'104'
+  assert.equal review(b.claim,b.facts).observedUnits,'1000000'
+  forEvery item in [a,b]
+    remix = Object.assign {},item.claim,{units:'24'}
+    assert.equal review(remix,item.facts).supply,'mismatch'
+    assert.equal item.claim.units,'104'

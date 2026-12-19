@@ -1,0 +1,204 @@
+# Stellar classic preflight. All money and capacity arithmetic stays in
+# integer stroops or asset base units. Each payer funds its own operations.
+grab {Networks} from '@stellar/stellar-sdk/base'
+grab {asset,recipient} from './classic'
+grab {toBaseUnits} from './amount'
+grab {normalize} from './project'
+zero = BigInt(0)
+ceiling = BigInt('9223372036854775807')
+
+# units('0.0000001') returns exactly one. Use for Horizon decimal text only.
+units = (text) -> BigInt toBaseUnits(text)
+
+# display works for sums and deficits that need not fit into one payment.
+display = (value) ->
+  digits = String(value).padStart 8,'0'
+  (digits.slice(0,-7) + '.' + digits.slice(-7)).replace(/0+$/,'').replace(/[.]$/,'')
+
+# Counts are JSON integers, unlike balances. Reject missing sponsorship
+# fields instead of silently pricing the account as an unsponsored wallet.
+count = (value) ->
+  unless Number.isSafeInteger(value) and value >= 0 and value <= 4294967295
+    panic make Error 'Missing or invalid Stellar ledger counter. Refresh the account data.'
+  BigInt value
+
+# walletPair verifies both public addresses before the network sees either.
+# Account addresses alone have no network tag. Check the provider separately.
+walletPair = (project,wallets) -> releaseInputs(project,wallets).pair
+
+# Validate once within a synchronous quote. The freshly constructed
+# Asset has already passed issuer validation. Only the receiver and
+# the separation of roles still need checking. No cross-call cache.
+releaseInputs = (project,wallets) ->
+  coin = normalize project
+  {issuer,distributor} = wallets
+  token = asset coin.code,issuer
+  recipient issuer,distributor
+  {coin:coin,pair:{issuer:issuer,distributor:distributor},token:token}
+
+# costBasis uses the recent 90th percentile for classic inclusion, with
+# the current base fee as a floor. An estimate is never authority to spend.
+costBasis = (snapshot) ->
+  unless snapshot.passphrase is Networks.TESTNET
+    panic make Error 'Expected Stellar testnet. Check the network before continuing.'
+  feeBasis snapshot
+
+# Reuse the fee math only after each reader has checked its own network.
+feeBasis = (snapshot) ->
+  {ledger,stats} = snapshot
+  reserve = count ledger.base_reserve_in_stroops
+  minimum = count ledger.base_fee_in_stroops
+  if reserve is zero or minimum is zero or count(ledger.sequence) is zero or count(stats.latestLedger) is zero or Math.abs(stats.latestLedger - ledger.sequence) > 5
+    panic make Error 'Missing or out-of-sync ledger and fee evidence. Refresh both sources.'
+  sample = stats.inclusionFee?.p90
+  unless typeof sample is 'string' and /^[0-9]{1,10}$/.test(sample) and BigInt(sample) <= BigInt('4294967295')
+    panic make Error 'No reliable classic fee estimate. Try another read.'
+  rate = BigInt sample
+  rate = minimum if rate < minimum
+  {reserve,minimum,rate}
+
+# inspectAccount verifies identity and computes the current minimum. Null
+# specifically denotes a verified missing account. Unknown data is an error.
+inspectAccount = (row,key,rate) ->
+  if row is null
+    return {active:no,balance:zero,minimum:zero,selling:zero,lines:[]}
+  unless row and row.account_id is key and Array.isArray(row.balances)
+    panic make Error 'Account data does not match the selected wallet. Check both G addresses.'
+  entries = count row.subentry_count
+  sponsoring = count row.num_sponsoring
+  sponsored = count row.num_sponsored
+  slots = BigInt(2) + entries + sponsoring - sponsored
+  nativeRows = row.balances.filter (line) -> line.asset_type is 'native'
+  if slots < zero or nativeRows.length isnt 1
+    panic make Error 'Inconsistent account reserves or XLM balance. Refresh the wallet.'
+  xlm = nativeRows[0]
+  {active:yes,balance:units(xlm.balance),minimum:slots * rate,selling:units(xlm.selling_liabilities),lines:row.balances}
+
+# receiving finds the exact trustline, including its issuer. Open buy offers
+# consume capacity. A missing line requires a new reserve, a raise does not.
+receiving = (coin,issuer,wallet,requiresAuth,fixes) ->
+  matches = wallet.lines.filter (entry) -> entry.asset_code is coin.code and entry.asset_issuer is issuer
+  if matches.length > 1
+    panic make Error 'Duplicate trustline evidence. Refresh the receiving wallet.'
+  planned = units coin.issue
+  if matches.length is 0
+    if wallet.lines.some((entry) -> entry.asset_code is coin.code)
+      fixes.push 'Distributor · this code already appears under a different issuer. Check the exact G addresses.'
+    fixes.push 'Distributor · add a trustline for ' + coin.code + ' from this exact issuer with a limit of at least ' + coin.issue + '.'
+    return {state:'missing',room:null,requiredLimit:coin.issue,authorize:requiresAuth}
+  line = matches[0]
+  expected = if coin.code.length <= 4 then 'credit_alphanum4' otherwise 'credit_alphanum12'
+  unless line.asset_type is expected and typeof line.is_authorized is 'boolean'
+    panic make Error 'Unverified trustline type or authorization. Refresh the receiving wallet.'
+  used = units(line.balance) + units(line.buying_liabilities)
+  capacity = units(line.limit) - used
+  panic make Error 'Inconsistent trustline balance, limit or offers.' if capacity < zero
+  required = used + planned
+  state = 'enough'
+  if required > ceiling
+    state = 'overflow'
+    fixes.push 'Distributor · reduce the issue or free receiving capacity. A higher limit alone cannot fit this payment.'
+  otherwise if planned > capacity
+    state = 'raise'
+    fixes.push 'Distributor · raise the trustline limit to ' + display(required) + ' or free ' + display(planned - capacity) + ' ' + coin.code + ' of receiving room.'
+  {state:state,room:display(capacity),requiredLimit:display(required),authorize:not line.is_authorized}
+
+# budget lists the cost of the selected operations separately from XLM
+# tied up by reserves or offers. Existing locked funds are never charged twice.
+budget = (role,key,wallet,extra,operations,basis,fixes) ->
+  fees = basis.rate * BigInt(operations.length)
+  needed = wallet.minimum + extra + wallet.selling + fees
+  gap = if needed > wallet.balance then needed - wallet.balance otherwise zero
+  if gap > zero
+    fixes.push role + ' · add ' + display(gap) + ' test XLM to cover the projected reserve, offers and fees.'
+  {
+    address:key
+    active:wallet.active
+    balanceXlm:display(wallet.balance)
+    reservedXlm:display(wallet.minimum)
+    addedReserveXlm:display(extra)
+    sellingLiabilitiesXlm:display(wallet.selling)
+    estimatedFeesXlm:display(fees)
+    shortfallXlm:display(gap)
+    projectedBalanceXlm:display(wallet.balance + gap - fees)
+    operations:operations
+  }
+
+# quote(project, wallets, snapshot) is pure and repeatable. It models an
+# initial issue, optional domain and lock, and the distributor's consent.
+# It never signs, submits, establishes key ownership or certifies a cap.
+quote = (project,wallets,snapshot) ->
+  quoteInputs releaseInputs(project,wallets),snapshot
+
+# Internal entry point for an already validated project and wallet pair.
+# Account identity, limits, balances and fees still come from this read.
+quoteInputs = (inputs,snapshot) ->
+  {coin,pair} = inputs
+  basis = costBasis snapshot
+  issuer = inspectAccount snapshot.issuer,pair.issuer,basis.reserve
+  treasury = inspectAccount snapshot.distributor,pair.distributor,basis.reserve
+  fixes = []
+  issuerOps = ['issue']
+  treasuryOps = []
+  creation = []
+  extraIssuer = zero
+  extraTreasury = zero
+  requiresAuth = no
+  if issuer.active
+    requiresAuth = snapshot.issuer.flags?.auth_required
+    unless typeof requiresAuth is 'boolean'
+      panic make Error 'Issuer authorization policy is unavailable. Refresh the issuer.'
+  otherwise
+    fixes.push 'Issuer · activate the account on testnet first, then check again.'
+    creation.push 'activate issuer'
+    extraIssuer = basis.reserve * BigInt(2)
+  unless treasury.active
+    fixes.push 'Distributor · activate the receiving account on testnet first, then check again.'
+    creation.push 'activate distributor'
+    extraTreasury = basis.reserve * BigInt(2)
+  line = receiving coin,pair.issuer,treasury,requiresAuth,fixes
+  if line.state is 'missing'
+    treasuryOps.push 'add trustline'
+    extraTreasury += basis.reserve
+  if line.state is 'raise'
+    treasuryOps.push 'raise trustline limit'
+  if line.authorize
+    issuerOps.unshift 'authorize trustline'
+    fixes.push 'Issuer · authorize the distributor for full payments. Managing offers alone is insufficient.'
+  if coin.site and snapshot.issuer?.home_domain isnt coin.site
+    if snapshot.issuer?.home_domain
+      fixes.push 'Issuer · this account already points to a different domain. Confirm a dedicated issuer before changing it.'
+    issuerOps.unshift 'set home domain'
+  lock = coin.policy is 'limited-edition'
+  issuerOps.push 'lock issuer' if lock
+  if coin.policy is 'undecided'
+    fixes.push 'Choose an issuance policy before relying on the cost estimate.'
+  source = budget 'Issuer',pair.issuer,issuer,extraIssuer,issuerOps,basis,fixes
+  target = budget 'Distributor',pair.distributor,treasury,extraTreasury,treasuryOps,basis,fixes
+  operations = issuerOps.length + treasuryOps.length + creation.length
+  {
+    network:'testnet'
+    ledger:snapshot.ledger.sequence
+    feeLedger:snapshot.stats.latestLedger
+    code:coin.code
+    allocation:coin.allocation
+    issue:coin.issue
+    policy:coin.policy
+    lockRequested:lock
+    issuerBalanceAtRiskXlm:if lock then source.projectedBalanceXlm otherwise '0'
+    issuerReserveAtRiskXlm:if lock then display(issuer.minimum + extraIssuer) otherwise '0'
+    issuer:source
+    distributor:target
+    trustline:line
+    activation:{operations:creation,estimatedFeesXlm:display(BigInt(creation.length) * basis.rate)}
+    operationCount:operations
+    baseReserveXlm:display(basis.reserve)
+    baseFeeStroops:String(basis.minimum)
+    estimatedFeeStroops:String(basis.rate)
+    estimatedFeesXlm:display(BigInt(operations) * basis.rate)
+    addedReserveXlm:display(extraIssuer + extraTreasury)
+    checksPassed:fixes.length is 0
+    fixes:fixes
+  }
+
+share {quote,releaseInputs,quoteInputs,walletPair,inspectAccount,costBasis,feeBasis}

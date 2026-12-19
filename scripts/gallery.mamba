@@ -1,0 +1,86 @@
+# Private, loopback-only index for the drafts. This serves the same
+# Kofu site bytes as penny site, with links scoped under each draft path.
+# Neither test receipts nor journal contents are available over HTTP.
+grab {createServer} from 'node:http'
+grab {readFileSync} from 'node:fs'
+grab {Komponent} from '@codecomeup/kofu'
+grab {render} from '@codecomeup/kofu/core/render'
+grab {main,h1,h2,p,div,img,span,a,header,strong} from '@codecomeup/kofu/view'
+grab {seriesReport,stellar} from '..'
+# Give each story a question the reader can answer on its receipt.
+questions = {
+  SPUD:'Could the issuer make potato 105?'
+  LOCAL:'What has to match before a wallet trusts this website?'
+  TABS:'After you send one tab, how many are still in the treasury?'
+  SEMI:'What happens if the payment works but the lock fails?'
+  SYNC:'Who pays for those 270 minutes to change hands?'
+  AUNTIE:'Can Auntie issue another dozen?'
+  CORD:'Why does it cost more to issue 12 CORD than 12 AUNTIE?'
+  RTFM:'Which line gives the treasury permission to hold these tokens?'
+  FRIDAY:'The connection dropped at five. Should you send it again?'
+  PLATE:'If you give away the only plate, does a second one appear?'
+}
+
+blueprint Collection inheritsFrom Komponent
+  present: ->
+    {cards,report} = @props
+    main ->
+      header ->
+        strong '✦  Penny'
+        span 'Code Come Up  /  Stellar lab'
+      div '.heading', ->
+        div ->
+          p '.tag','Stellar   /   Offline collection'
+          h1 '104 Stupid Coins'
+        p '.note','Pick a story. Make a prediction. Open the receipt to see what the code would do. No wallet needed.'
+      div '.strip', ->
+        strong report.drafts + ' practice drafts'
+        span report.open + ' open slots'
+        span '0 XLM spent'
+      div '.cards', ->
+        forEvery card in cards
+          div '.card', ->
+            div '.meta', ->
+              span '№ ' + String(card.episode).padStart(3,'0')
+              strong card.project.code
+            img {src:'/' + card.slug + '/penny/coin.png',width:160,height:160,alt:''}
+            div '.copy', ->
+              h2 card.project.name
+              p questions[card.project.code] or 'Who pays for the first issue?'
+              div '.actions', ->
+                a {href:'/' + card.slug + '/index.html'},'Story ↗'
+                a {href:'/' + card.slug + '/receipt.html'},'Receipt ↗'
+      p '.tag','Built in MambaScript with Kofu   /   No public issues'
+
+gallery = ->
+  client = stellar {network:'testnet'}
+  cards = []
+  files = {'gallery.css':readFileSync('scripts/gallery.css')}
+  report = seriesReport 'examples'
+  if report.held or report.archived
+    panic make Error 'This gallery accepts checked practice drafts only. Run penny series examples.'
+  forEvery row in report.rows
+    slug = row.folder
+    folder = 'examples/' + slug
+    project = row.coin
+    bundle = client.site folder,project
+    cards.push {slug,project,episode:row.episode}
+    receipt = client.sampleReceipt folder,project
+    files[slug + '/penny/receipt.css'] = receipt.files['penny/site.css']
+    details = receipt.files['index.html'].replaceAll('"/penny/','"/' + slug + '/penny/').replace('/penny/site.css','/penny/receipt.css')
+    files[slug + '/receipt.html'] = details.replace('<strong>✦  Penny</strong>','<a href="/">← All drafts</a>')
+    forEvery name in Object.keys(bundle.files)
+      files[slug + '/' + name] = bundle.files[name]
+    html = bundle.files['index.html'].replaceAll('"/penny/','"/' + slug + '/penny/').replaceAll('"/.well-known/','"/' + slug + '/.well-known/')
+    files[slug + '/index.html'] = html.replace('<nav>','<nav><a href="/">All drafts</a>')
+    forEvery font in ['body.woff2','display.woff2']
+      files['penny/' + font] = bundle.files['penny/' + font]
+  files['index.html'] = '<!doctype html><html lang="en"><head><title>Penny · 104 Stupid Coins</title><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/gallery.css"></head><body>' + render(Collection,{cards,report}) + '</body></html>'
+  client.handler {files:files}
+
+if require.main is module
+  server = createServer gallery()
+  server.listen Number(process.env.PORT or 4390),'127.0.0.1', ->
+    console.log 'Penny · local drafts at http://127.0.0.1:' + server.address().port + '/'
+
+share {gallery}

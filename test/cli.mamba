@@ -1,0 +1,137 @@
+# Real CLI acceptance. Create an isolated project per test and compare its
+# preview with the public SDK. Only test-owned scratch paths are removed.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {mkdtempSync,rmSync,existsSync,readFileSync,writeFileSync,symlinkSync,mkdirSync,readdirSync} from 'node:fs'
+grab {resolve,join} from 'node:path'
+grab {tmpdir} from 'node:os'
+grab {spawnSync} from 'node:child_process'
+grab {PassThrough} from 'node:stream'
+grab {setImmediate} from 'node:timers/promises'
+grab {readProject,stellar} from '..'
+grab {load,save} from '../dist/storage'
+grab {run} from '../dist/cli'
+bin = resolve 'dist/cli.js'
+client = stellar {network:'testnet'}
+sample = readFileSync 'examples/spud/penny.mamba','utf8'
+inputs = ['Emotional Support Potatoes','SPUD','104','2','Goat Cafe treasury','art/spud.png','story.md','spud.example']
+
+# Make an empty application directory and register cleanup immediately.
+folder = (t) ->
+  dir = mkdtempSync join(tmpdir(),'penny-test-')
+  t.after -> rmSync dir,{recursive:yes,force:yes}
+  dir
+
+# Use actual stdin, stdout and exit codes for both redirected and JSON use.
+invoke = (cwd,args,answers = []) ->
+  input = answers.join('\n') + '\n'
+  child = spawnSync process.execPath,[bin].concat(args),{cwd:cwd,input:input,encoding:'utf8',timeout:5000}
+  assert.equal child.signal,null
+  child
+
+# Create from scratch, reopen and compare every field, byte and digest.
+test '001 · penny new and penny review agree exactly with the public SDK', (t) ->
+  dir = folder t
+  assert.equal invoke(dir,['new','my spud'],inputs.concat(['1'])).status,0
+  app = join dir,'my spud'
+  assert.deepEqual readdirSync(app),['penny.mamba']
+  expected = readProject sample
+  assert.deepEqual readProject(load(app)),expected
+  before = load app
+  reply = invoke app,['review','--json']
+  assert.equal reply.status,0
+  assert.deepEqual JSON.parse(reply.stdout),client.preview(expected)
+  assert.match invoke(app,['review','.']).stdout,/104 SPUD/
+  assert.equal invoke(app,[],['1']).status,0
+  assert.equal load(app),before
+  assert.equal invoke(app,['new','.']).status,1
+
+# Existing application files survive editing. Mistakes retry the current
+# prompt and cancellation must leave an existing draft byte-for-byte intact.
+test '001 · keep an existing app and cancel or save a one-field edit', (t) ->
+  dir = folder t
+  other = join dir,'package.json'
+  writeFileSync other,'{}'
+  created = invoke dir,['.'],['Potato','!!','SPUD','0','104','z','9','1','','','','','1']
+  assert.equal created.status,0
+  assert.match created.stdout,/Pick a number/
+  assert.match created.stdout,/positive/
+  assert.match created.stdout,/Add later/
+  before = load dir
+  assert.equal invoke(dir,['.'],['2','3','24','3']).status,130
+  assert.equal load(dir),before
+  assert.equal invoke(dir,['.'],['2','3','24','2','8','-','2','1','','1']).status,0
+  assert.equal readProject(load(dir)).issue,'24'
+  assert.equal readProject(load(dir)).name,'Potato'
+  assert.equal readFileSync(other,'utf8'),'{}'
+  assert.equal invoke(dir,['review','--json','.']).stdout.includes('240000000'),yes
+
+# Check every exit path before any new project directory should exist.
+test 'Help, invalid flags, cancellation and EOF have predictable status codes', (t) ->
+  dir = folder t
+  assert.match invoke(dir,['--help']).stdout,/penny new/
+  forEvery args in [['new'],['a','b'],['--bad'],['--json']]
+    assert.equal invoke(dir,args).status,2
+  assert.equal invoke(dir,['review']).status,1
+  assert.equal invoke(dir,['new','nope'],['/cancel']).status,130
+  assert.equal invoke(dir,['new','nope'],['Incomplete']).status,130
+  assert.deepEqual readdirSync(dir),[]
+
+# No implicit evaluation: a side-effecting line fails and creates nothing.
+test 'An untrusted draft never executes and cannot point at a different file', (t) ->
+  dir = folder t
+  path = join dir,'penny.mamba'
+  writeFileSync path,"require('node:fs').writeFileSync('marker','oops')\n" + sample
+  assert.equal invoke(dir,['review']).status,1
+  assert.equal existsSync(join(dir,'marker')),no
+  writeFileSync path,'x'.repeat(8193)
+  assert.throws (-> load(dir)),/8192/
+  sub = join dir,'other'
+  mkdirSync sub
+  symlinkSync path,join(sub,'penny.mamba')
+  assert.throws (-> load(sub)),/symlinks/
+  third = join dir,'third'
+  mkdirSync join(third,'penny.mamba'),{recursive:yes}
+  assert.throws (-> load(third)),/regular file/
+
+# Simulate an editor saving while the wizard is open. Never replace the
+# other writer's work or leave temporary files in the project.
+test 'Stale draft writes fail without changing the project', (t) ->
+  dir = folder t
+  save dir,null,sample
+  assert.throws (-> save(dir,null,sample)),/changed/
+  assert.throws (-> save(dir,'stale',sample)),/changed/
+  assert.equal load(dir),sample
+  assert.deepEqual readdirSync(dir),['penny.mamba']
+
+# Feed the real Node line editor key sequences. The stream advertises a
+# TTY to exercise cursor movement, selection, cleanup and color controls.
+test 'Arrow navigation wraps, Enter selects, Ctrl-C closes the editor', (t) ->
+  dir = folder t
+  save dir,null,sample
+  forEvery color in [yes,no]
+    input = make PassThrough()
+    output = make PassThrough()
+    input.isTTY = yes
+    output.isTTY = yes
+    output.columns = 100
+    output.rows = 30
+    input.setRawMode = (value) -> input.raw = value
+    env = if color then {} otherwise {NO_COLOR:'1'}
+    pending = run [dir],{stdin:input,stdout:output,stderr:output,env:env}
+    waitForIt setImmediate()
+    if color
+      input.write '\x1b[A\x1b[B\x1b[B\r'
+      waitForIt setImmediate()
+      input.write '3\r'
+      waitForIt setImmediate()
+      input.write '25\r'
+      waitForIt setImmediate()
+      input.write '\r'
+    otherwise
+      input.write '\x03'
+    status = waitForIt pending
+    assert.equal status,(if color then 0 otherwise 130)
+    assert.equal output.read().toString().includes('[1;38;5;221m'),color
+    assert.equal input.raw,no
+    assert.equal readProject(load(dir)).issue,'25'

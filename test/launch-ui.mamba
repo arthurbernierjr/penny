@@ -1,0 +1,127 @@
+# Exercise the guided mainnet path with simulated reader and wallet
+# responses. Never route requests to external providers in these tests.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {PassThrough} from 'node:stream'
+grab {readFileSync} from 'node:fs'
+grab {run} from '../dist/cli'
+grab {scenario} from './support/launch.mamba'
+grab {provider,start,wallet} from '../dist/launch-ui'
+
+consoleIO = (request) ->
+  output = {stdout:make PassThrough(),stdin:make PassThrough(),stderr:make PassThrough(),env:{PENNY_STELLAR_RPC:'https://rpc.invalid'},fetch:request}
+  output
+
+test '001 · no piped launches, missing budgets, unsafe providers or placeholder domains', (t) ->
+  io = consoleIO()
+  assert.equal (waitForIt run(['launch','examples/spud','--mainnet'],io)),2
+  assert.equal (waitForIt run(['launch','examples/spud'],io)),2
+  assert.throws (-> provider('http://rpc.invalid',null)),/trusted HTTPS/
+  failing = provider 'https://rpc.invalid',-> make Response '{}'
+  waitForIt assert.rejects(failing('getNetwork',{}),/Unconfirmed/)
+  io.stdin.isTTY = yes
+  io.stdout.isTTY = yes
+  io.stdin.setRawMode = -> null
+  assert.equal (waitForIt run(['launch','examples/spud','--mainnet'],io)),1
+  s = scenario t
+  io.stdin.end '1\n'
+  assert.equal (waitForIt run(['launch',s.folder,'--mainnet'],io)),3
+  assert.equal s.sent,0
+  io = consoleIO()
+  io.env = {}
+  io.stdin.isTTY = yes
+  io.stdout.isTTY = yes
+  io.stdin.setRawMode = -> null
+  io.stdin.end ['2',s.terms.issuer,s.terms.distributor,''].join('\n')
+  assert.equal (waitForIt run(['launch',s.folder,'--stage'],io)),0
+  staged = io.stdout.read().toString()
+  assert.match staged,/uploadOnly/
+  assert.match staged,/Local staging only/
+  assert.doesNotMatch staged,/Horizon/
+
+test '001 · wallet prompt binds both typed answers to the reviewed issue', (t) ->
+  forEvery policy in ['limited-edition','replenishable']
+    s = scenario t,policy
+    answers = [s.terms.issuer,s.terms.distributor,'0.00002','2','REVIEW SPUD']
+    messages = []
+    ask = (prompt) ->
+      answers.shift()
+    ui = {say:((msg) -> messages.push(msg)),choose:(-> 1),ask:ask}
+    ui.signedInput = -> s.adapters.sign(messages.at(-1))
+    ui.confirm = (phrase) -> phrase is 'ISSUE 104 SPUD'
+    endpoint = 'https://rpc.invalid'
+    request = (url,options) ->
+      assert.equal url,endpoint
+      {method,params} = JSON.parse options.body
+      if method is 'sendTransaction'
+        s.adapters.submit params.transaction
+      make Response JSON.stringify({id:1,result:s.adapters.rpc(method,params)})
+    adapters = {request:s.adapters.request,rpc:provider(endpoint,request)}
+    assert.equal (waitForIt start(s.folder,ui,adapters)).status,'held'
+    assert.equal s.sent,1
+    assert.ok messages.join(' ').includes(s.tx.hash)
+    assert.match messages.join(' '),/Horizon/
+    ui.ask = -> ''
+    ui.confirm = -> no
+    prompts = wallet ui,null
+    info = {terms:s.terms,project:{policy:policy},digest:'must not return',expires:1}
+    assert.equal (waitForIt prompts.approve(info)),null
+    assert.equal (waitForIt prompts.authorize(info)),null
+
+test '001 · recovery CLI stages only public files and exports stable JSON', (t) ->
+  s = scenario t
+  waitForIt s.launch()
+  args = ['recover-public',s.folder,'--json']
+  request = (url,options) ->
+    if url is 'https://rpc.invalid'
+      {method,params} = JSON.parse options.body
+      return make Response JSON.stringify({id:1,result:s.adapters.rpc(method,params)})
+    s.adapters.request url,options
+  io = consoleIO request
+  s.result.status = 'NOT_FOUND'
+  assert.equal (waitForIt run(args,io)),3
+  assert.match io.stderr.read().toString(),/Do not sign/
+  io.stdout.read()
+  s.result.status = 'SUCCESS'
+  assert.equal (waitForIt run(args,io)),3
+  out = JSON.parse io.stdout.read()
+  assert.equal out.status,'repair-site'
+  assert.match readFileSync(out.uploadOnly + '/index.html','utf8'),/Stellar mainnet/
+  s.host = (waitForIt s.recover()).bundle.files
+  assert.equal (waitForIt run(args,io)),0
+  receipt = JSON.parse io.stdout.read()
+  assert.equal receipt.release.transaction,s.tx.hash
+  assert.equal s.sent,1
+
+# Keep unattended commands read-only and do not leak the RPC URL.
+test 'CLI help, version and safe failure guidance before the wallet opens', (t) ->
+  io = consoleIO()
+  assert.equal (waitForIt run(['--version'],io)),0
+  assert.equal io.stdout.read().toString().trim(),require('../package.json').version
+  assert.equal (waitForIt run(['review','--help'],io)),0
+  assert.match io.stdout.read().toString(),/--existing/
+  s = scenario t
+  assert.equal (waitForIt run(['sign',s.folder,'--testnet'],io)),2
+  io.stdin.isTTY = yes
+  io.stdout.isTTY = yes
+  io.stdin.setRawMode = -> null
+  io.env.PENNY_STELLAR_RPC = 'http://example.invalid/private-marker'
+  assert.equal (waitForIt run(['launch',s.folder,'--mainnet'],io)),1
+  text = io.stderr.read().toString()
+  assert.match text,/PENNY_STELLAR_RPC/
+  assert.doesNotMatch text,/private-marker/
+  io.stdin.end '/cancel\n'
+  assert.equal (waitForIt run(['launch',s.folder,'--stage'],io)),130
+  assert.equal s.signed,0
+
+# Unknown filesystem diagnostics may contain local paths. Keep the public
+# launch error actionable without copying that exception into the log.
+test 'A missing staging folder gives a safe fallback and keeps paths private', ->
+  io = consoleIO()
+  io.stdin.isTTY = yes
+  io.stdout.isTTY = yes
+  io.stdin.setRawMode = -> null
+  assert.equal (waitForIt run(['launch','examples/spud/private-marker','--stage'],io)),1
+  message = io.stderr.read().toString()
+  assert.match message,/Check the original project/
+  assert.doesNotMatch message,/private-marker/

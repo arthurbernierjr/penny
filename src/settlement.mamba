@@ -1,0 +1,76 @@
+# Testnet settlement is deliberately asymmetric. Only sendOnce can
+# broadcast. Every recovery path can only query the recorded hash.
+grab {Networks,TransactionBuilder,Keypair} from '@stellar/stellar-sdk/base'
+grab {rpc} from './testnet'
+grab {history,record} from './journal'
+
+# Check the canonical bytes and the actual Ed25519 signature, including
+# its network-specific payload. A matching hint alone proves nothing.
+# Phase 6 supports exactly one master signer on a classic v1 envelope.
+verifySigned = (entry,encoded) ->
+  attempt
+    unless typeof encoded is 'string' and encoded.length <= 8192 and entry.passphrase is Networks.TESTNET
+      return no
+    tx = TransactionBuilder.fromXDR encoded,Networks.TESTNET
+    original = TransactionBuilder.fromXDR entry.xdr,Networks.TESTNET
+    key = Keypair.fromPublicKey entry.source
+    sig = tx.signatures[0]
+    canonical = tx.toXDR() is encoded and tx.source is entry.source and tx.signatures.length is 1
+    exact = tx.toEnvelope().v1.tx.toXDR('base64') is original.toEnvelope().v1.tx.toXDR('base64')
+    digest = tx.hash()
+    return canonical and exact and Buffer.from(digest).toString('hex') is entry.digest and Buffer.from(sig.hint.value).equals(key.signatureHint()) and key.verify(digest,sig.signature.value)
+  onFail error
+    no
+
+# Keep the endpoint fixed. Do not propagate transport errors that may
+# reflect a signed request back into logs or a recovery message.
+call = (request,method,params) ->
+  body = JSON.stringify {jsonrpc:'2.0',id:1,method:method,params:params}
+  response = waitForIt request rpc,{method:'POST',body:body,redirect:'error',signal:AbortSignal.timeout(8000),headers:{'content-type':'application/json'}}
+  data = waitForIt response.json()
+  unless response.ok and not data.error and data.result
+    panic make Error 'Unconfirmed RPC response.'
+  data.result
+
+# A receipt identifies the original request even after the author changes
+# the project. Keep signatures and other response data out of the record.
+outcome = (entry,status,ledger,reason) ->
+  {network:entry.network,code:entry.code,issuer:entry.issuer,phase:entry.phase,digest:entry.digest,status:status,ledger:ledger,reason:reason}
+
+# A missing hash may be too new or outside the provider's history. Never
+# take a missing record, elapsed deadline or RPC error as proof of failure.
+recover = (folder,request = globalThis.fetch,gift = no) ->
+  log = history folder,gift
+  entry = log.last
+  unless entry
+    return {status:'empty'}
+  return log.result if log.result
+  attempt
+    network = waitForIt call(request,'getNetwork',{})
+    unless network.passphrase is Networks.TESTNET
+      return outcome entry,'held',null,'network'
+    result = waitForIt call(request,'getTransaction',{hash:entry.digest})
+    if result.status is 'NOT_FOUND'
+      reason = if log.dispatch then 'not-found' otherwise 'wallet-only'
+      return outcome entry,'held',null,reason
+    unless result.status in ['SUCCESS','FAILED'] and result.txHash is entry.digest and Number.isSafeInteger(result.ledger) and result.ledger > 0 and verifySigned(entry,result.envelopeXdr)
+      return outcome entry,'held',null,'evidence'
+    status = if result.status is 'SUCCESS' then 'confirmed' otherwise 'failed'
+    receipt = outcome entry,status,result.ledger,'ledger'
+  onFail error
+    return outcome entry,'held',null,'unreachable'
+  record log.root,String(log.number) + '.receipt',receipt
+  receipt
+
+# Invoke only from the winning journal writer. A queue acknowledgement
+# is provisional. At most one follow-up read occurs during this command.
+sendOnce = (folder,entry,signed,request) ->
+  attempt
+    reply = waitForIt call(request,'sendTransaction',{transaction:signed})
+    unless reply.hash is entry.digest and reply.status in ['PENDING','DUPLICATE']
+      return outcome entry,'held',null,'submission'
+  onFail error
+    return outcome entry,'held',null,'interrupted'
+  waitForIt recover(folder,request,entry.phase is 'gift')
+
+share {recover,verifySigned,sendOnce,outcome}

@@ -1,0 +1,57 @@
+# Public draft contract. Treat projects as text supplied by a stranger.
+# Each test checks either a precise refusal or a lossless accepted value.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {readFileSync} from 'node:fs'
+grab {readProject,writeProject,stellar} from '..'
+grab {parse} from 'mambascript'
+source = readFileSync 'examples/spud/penny.mamba','utf8'
+project = readProject source
+client = stellar {network:'testnet'}
+
+# A generated file must mean the same thing to the real compiler. Inspect
+# its syntax tree without executing any statements in the project.
+test '001 · apostrophes, backslashes and emojis round-trip as MambaScript literals', ->
+  edited = Object.assign {},project,{name:"Auntie's Wi-Fi 🥔",allocation:"Arthur's \\ cafe"}
+  text = writeProject edited
+  assert.deepEqual readProject(text),edited
+  tree = parse text,{parser:'fast',optimise:no,typeCheck:'off'}
+  forEvery field in tree.body.statements[0].expression.members
+    assert.equal field.expression.className,'String'
+    assert.equal field.expression.data,edited[field.key.data]
+  assert.ok Object.isFrozen(project)
+  assert.equal client.preview(edited).draft.digest,client.preview(project).draft.digest
+  assert.equal client.preview(edited).payment.cap,'unverified'
+
+# Preserve notes and upgrade the original Phase 1 file without inventing
+# a policy, allocating funds or turning a domain into a live deployment.
+test 'Upgrade old files, preserve comments and handle CRLF', ->
+  old = "# Old coin\r\ncoin =\r\n  name: 'Potato'\r\n  code: 'SPUD'\r\n  issue: '104'\r\nshare coin\r\n# Ending note"
+  loaded = readProject old
+  assert.equal loaded.policy,'undecided'
+  assert.equal loaded.site,''
+  text = writeProject loaded,old
+  assert.ok text.startsWith('# Old coin')
+  assert.ok text.endsWith('# Ending note')
+  assert.deepEqual readProject(text),loaded
+  assert.equal writeProject(project,source),source
+
+# Reject attempts to execute code, duplicate fields and unsupported syntax.
+test 'Only the documented data grammar is accepted', ->
+  forEvery bad in [null,Buffer.alloc(1),'🥔'.repeat(2049)]
+    assert.throws (-> readProject(bad)),RangeError
+  forEvery bad in ['','coin =','coin =\nshare coin',source + '\nshare coin',source.replace("  name: 'Emotional Support Potatoes'","  name: process.exit()"),source.replace('  code:',"  code: 'EVIL'\n  code:"),source.replace('  story:','  secret:'),source.replace('  site:','  constructor:'),source + '\n###']
+    assert.throws (-> readProject(bad)),SyntaxError
+  assert.throws (-> readProject(source.replace("'104'","'0'"))),/line 5.*issue/
+  assert.throws (-> readProject(source + '\n# S' + 'A'.repeat(55))),/credentials/
+
+# Reject suspicious values before echoing them. An optional URL is a
+# hostname only, never a scheme, path or authorization string.
+test 'Block private fields, controls and unsafe references', ->
+  forEvery patch in [{name:''},{name:'\x1b[2J'},{name:'a'.repeat(241)},{name:'a '},{name:0},{name:'S'.repeat(56)},{issue:'0'},{policy:'closed'},{secret:'hidden'},{story:'../note.md'},{story:'docs/../note.md'},{image:'/tmp/file'},{site:'https://user:password@host'},{site:'spud..example'}]
+    assert.throws (-> writeProject(Object.assign({},project,patch)))
+  getter = Object.assign {},project
+  Object.defineProperty getter,'issue',{get:(-> panic make Error 'must not run')}
+  assert.throws (-> client.preview(getter)),/Unknown project field/
+  ok = Object.assign {},project,{site:'my-spud.example',image:'./art/potato.png',policy:'replenishable'}
+  assert.deepEqual readProject(writeProject(ok)),ok

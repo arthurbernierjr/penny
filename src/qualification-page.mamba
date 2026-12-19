@@ -1,0 +1,93 @@
+# Local-only Kofu sheet. Show the same revision and human decisions as
+# penny qualify. No account identifiers or signing controls enter the page.
+grab {Komponent} from '@codecomeup/kofu'
+grab {render} from '@codecomeup/kofu/core/render'
+grab {main,section,header,h1,h2,p,div,span,strong,code,img,footer,label,input} from '@codecomeup/kofu/view'
+grab {readFileSync} from 'node:fs'
+grab {join} from 'node:path'
+grab {qualification} from './qualification'
+grab {site} from './site'
+
+blueprint ReviewSheet inheritsFrom Komponent
+  present: ->
+    {coin,revision,holds} = @props
+    main ->
+      header ->
+        strong '✦  Penny'
+        span '.kicker','Private review  /  No transaction'
+      section '.cover', ->
+        div ->
+          p '.kicker','Public launch  /  On hold'
+          h1 coin.name
+          p '.intro','Who gets the first batch? Who can make another one? Check those answers before you open a wallet.'
+        img {src:'/penny/coin.png',alt:coin.name,width:960,height:960}
+      section '.numbers', ->
+        div '.metric', ->
+          span '.kicker','Proposed issue'
+          strong coin.issue + ' ' + coin.code
+          p 'No mainnet issue recorded here.'
+        div '.metric', ->
+          span '.kicker','First recipient'
+          strong coin.allocation or 'Choose a treasury'
+          p 'The whole batch goes to this account.'
+        div '.metric', ->
+          span '.kicker','Later distribution'
+          strong 'Undecided'
+          p 'A test gift grants no permission to send another.'
+      section '.spread', ->
+        div ->
+          h2 'Before you launch'
+          forEvery item,i in holds
+            div '.step', ->
+              span '.num',String(i + 1)
+              p item
+        div '.warning', ->
+          p '.kicker','Issuer controls'
+          h2 'Can you change your mind?'
+          if coin.policy is 'limited-edition'
+            p 'A permanent lock can freeze the domain and leave the issuer’s remaining XLM inaccessible. Check the contract administrator and every signer first.'
+          otherwise
+            p 'This draft does not request a lock. Assume more tokens can be created.'
+          p '.kicker','Draft fingerprint'
+          code revision
+          p 'Compare this with penny qualify. A change to the story, exported artwork or draft calls for a fresh review.'
+      section '#recovery', ->
+        div '.outage', ->
+          p '.kicker','Launch practice   /   Offline'
+          h2 'The website went dark. Did the payment go through?'
+          p 'Keep the original project folder. Penny saved the transaction hash before you opened the wallet. Read the evidence before you do anything else.'
+          code '$ penny recover-public . --json'
+        div '.outcomes', ->
+          p '.kicker','Choose a simulated outcome'
+          div '.switches', ->
+            label ->
+              input {type:'radio',name:'result',value:'held',checked:yes}
+              span 'No reply'
+            label ->
+              input {type:'radio',name:'result',value:'failed'}
+              span 'Site down'
+            label ->
+              input {type:'radio',name:'result',value:'confirmed'}
+              span 'Site fixed'
+          div '.held', ->
+            strong 'Stop at the original hash.'
+            p 'A timeout tells you the connection failed. It tells you nothing about whether the treasury received the payment. Check the saved hash again. Keep the wallet closed.'
+          div '.failed', ->
+            strong 'Repair the website only.'
+            p 'Both readers found the issue. The treasury received all ' + coin.issue + ' ' + coin.code + '. Upload the staged files, including .well-known/stellar.toml, then repeat the read-only check.'
+          div '.confirmed', ->
+            strong 'One receipt. One launch.'
+            p 'The page, artwork and wallet metadata match the issue. Save the release JSON. Running the check again returns the same receipt without another fee.'
+      footer ->
+        strong 'Made with Penny & Kofu'
+        span 'Offline · No approval'
+
+qualificationPage = (folder) ->
+  report = qualification folder
+  bundle = site folder,report.coin
+  delete bundle.files['.well-known/stellar.toml']
+  bundle.files['penny/site.css'] = readFileSync join(__dirname,'receipt.css')
+  bundle.files['index.html'] = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Penny · Public launch review</title><link rel="stylesheet" href="/penny/site.css"></head><body>' + render(ReviewSheet,report) + '</body></html>'
+  bundle
+
+share {qualificationPage}

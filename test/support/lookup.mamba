@@ -1,0 +1,13 @@
+# Preload for a second CLI process. Only the two lookup operations are
+# implemented. A recovery that attempts to sign or send cannot pass.
+grab {readFileSync} from 'node:fs'
+grab {Networks} from '@stellar/stellar-sdk/base'
+grab {join} from 'node:path'
+globalThis.fetch = (url,options) ->
+  data = JSON.parse options.body
+  result = {passphrase:Networks.TESTNET}
+  if data.method isnt 'getNetwork'
+    result = JSON.parse readFileSync(join(process.argv[3],'mock-ledger.json'),'utf8')
+    unless data.method is 'getTransaction' and data.params.hash is result.txHash
+      panic make Error 'Unexpected request'
+  make Response JSON.stringify({result:result})

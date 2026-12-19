@@ -1,0 +1,11 @@
+# Public Penny draft. Keep wallet keys out of this file.
+coin =
+  name: 'The Good Charger'
+  code: 'CORD'
+  issue: '12'
+  policy: 'limited-edition'
+  allocation: 'Lost cable drawer'
+  image: 'art/cord.png'
+  story: 'story.md'
+  site: 'cord.example'
+share coin

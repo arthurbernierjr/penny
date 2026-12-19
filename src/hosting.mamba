@@ -1,0 +1,23 @@
+# Host only the staged public bytes. A project directory may contain
+# credentials or source code and must never be used as the document root.
+grab {extname} from 'node:path'
+types = {'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.png':'image/png','.woff2':'font/woff2','.toml':'text/plain; charset=utf-8','.txt':'text/plain; charset=utf-8'}
+
+# handler(bundle) works under Node HTTP for local previews and HTTPS for
+# the staging rehearsal. Even requests with encoded traversal miss the map.
+handler = (bundle) ->
+  (req,res) ->
+    name = req.url.split('?')[0].slice(1) or 'index.html'
+    unless req.method in ['HEAD','GET'] and Object.hasOwn(bundle.files,name)
+      res.writeHead 404
+      return res.end()
+    res.writeHead 200,{
+      'Content-Type':types[extname(name)]
+      'Access-Control-Allow-Origin':'*'
+      'X-Content-Type-Options':'nosniff'
+      'Content-Security-Policy':"default-src 'none'; img-src 'self'; font-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+      'Cache-Control':'no-store'
+    }
+    res.end bundle.files[name]
+
+share {handler}

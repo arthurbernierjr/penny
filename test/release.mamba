@@ -1,0 +1,242 @@
+# Project 001 · prove consequences directly from the SDK wire format.
+# No wallet or signing material is involved, even in tamper tests.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {readFileSync} from 'node:fs'
+grab {Networks,TransactionBuilder,Operation,Account,Asset} from '@stellar/stellar-sdk/base'
+grab {readProject,stellar} from '..'
+grab {describe} from '../dist/release'
+grab {showRelease} from '../dist/release-ui'
+client = stellar {network:'testnet'}
+coin = readProject readFileSync('examples/spud/penny.mamba','utf8')
+
+# Capture exactly what the guided reviewer shows, without ANSI styling.
+screen = (report) ->
+  lines = []
+  showRelease {say:((line) -> lines.push(line)),gold:((line) -> line)},report
+  lines.join '\n'
+
+# Every phase must be expired, unsigned and have its own payer cursor.
+test '001 · 104 to Goat Cafe, atomic issuer lock, then a separate gift of one', ->
+  {pair,snapshot,gift} = client.exampleRelease coin
+  before = structuredClone snapshot
+  review = client.previewRelease coin,pair,snapshot,gift
+  assert.deepEqual snapshot,before
+  assert.equal review.cap,'unverified'
+  assert.equal review.source,'sample'
+  assert.equal review.controls.sac.state,'issuer'
+  assert.equal review.costs.issuerBalanceAtRiskXlm,'1.09997'
+  assert.equal review.costs.addedReserveXlm,'0.5'
+  assert.equal review.costs.estimatedFeesXlm,'0.00004'
+  assert.equal review.later.remaining,'103'
+  assert.equal review.later.feeStroops,'100'
+  assert.deepEqual review.transactions.map((s) -> s.phase),['setup','domain','issue','later']
+  assert.deepEqual review.transactions.map((s) -> s.sequence),['21','11','12','22']
+  assert.deepEqual review.transactions.map((s) -> s.source),[pair.distributor,pair.issuer,pair.issuer,pair.distributor]
+  forEvery step in review.transactions
+    tx = TransactionBuilder.fromXDR step.xdr,Networks.TESTNET
+    assert.deepEqual tx.signatures,[]
+    assert.deepEqual tx.timeBounds,{minTime:'0',maxTime:'1'}
+    assert.equal tx.fee,String(tx.operations.length * 100)
+    assert.equal step.digest,Buffer.from(tx.hash()).toString('hex')
+    assert.deepEqual tx.operations.map((op) -> op.type),step.operations.map((op) -> op.type)
+  [setup,domain,issue,later] = review.transactions
+  assert.equal setup.operations[0].limit,'104.0000000'
+  assert.equal domain.operations[0].homeDomain,coin.site
+  assert.deepEqual issue.operations.map((op) -> op.type),['payment','setOptions']
+  assert.equal issue.operations[0].amount,'104.0000000'
+  assert.equal issue.operations[0].issuer,pair.issuer
+  assert.equal issue.operations[0].destination,pair.distributor
+  assert.equal issue.operations[1].masterWeight,0
+  assert.deepEqual issue.operations[1].thresholds,[1,1,1]
+  assert.equal later.operations[0].destination,gift.recipient
+  assert.deepEqual client.reviewRelease(JSON.parse(JSON.stringify(review)),coin,pair,snapshot,gift),review
+  assert.match screen(review),/FIXED SUPPLY UNVERIFIED/
+
+# Forge a structurally valid transaction and update its hash. The local
+# review must still reject the extra payment hidden ahead of the lock.
+test '001 · recomputing the hash cannot authorize another payment or a fixed supply claim', ->
+  {pair,snapshot,gift} = client.exampleRelease coin
+  report = client.previewRelease coin,pair,snapshot
+  step = report.transactions[2]
+  builder = make TransactionBuilder client.account(pair.issuer,'11'),{networkPassphrase:Networks.TESTNET,fee:'100',timebounds:{minTime:0,maxTime:1}}
+  token = client.asset coin.code,pair.issuer
+  builder.addOperation Operation.payment({asset:token,amount:'104',destination:pair.distributor})
+  builder.addOperation Operation.payment({asset:token,amount:'1',destination:gift.recipient})
+  builder.addOperation Operation.setOptions({masterWeight:0,lowThreshold:1,medThreshold:1,highThreshold:1})
+  forged = builder.build()
+  step.xdr = forged.toXDR()
+  step.digest = Buffer.from(forged.hash()).toString('hex')
+  assert.equal TransactionBuilder.fromXDR(step.xdr,Networks.TESTNET).operations.length,3
+  assert.throws (-> client.reviewRelease(report,coin,pair,snapshot)),/Reject/
+  forEvery field in ['cap','holds','transactions']
+    changed = client.previewRelease coin,pair,snapshot
+    changed[field] = 'fixed'
+    assert.throws (-> client.reviewRelease(changed,coin,pair,snapshot)),/Reject/
+  assert.throws (-> describe({type:'manageData'},pair.issuer)),/Unrecognized/
+
+# Freeze, clawback, threshold and delegation risks are independent.
+test '001 · review retained powers and explicit trustline consent before any lock', ->
+  {pair,snapshot,gift} = client.exampleRelease coin
+  row = snapshot.issuer
+  row.flags = {auth_required:yes,auth_revocable:yes,auth_clawback_enabled:yes}
+  row.thresholds.high_threshold = 2
+  row.signers.push {key:gift.recipient,weight:1,type:'ed25519_public_key'}
+  row.subentry_count = 1
+  snapshot.sac.admin = snapshot.sac.contract
+  report = client.previewRelease coin,pair,snapshot
+  assert.equal report.controls.sac.state,'delegated'
+  assert.equal report.controls.signer.alternate[0].key,gift.recipient
+  assert.deepEqual report.transactions[3].operations[1].thresholds,[1,1,2]
+  assert.equal report.transactions[1].phase,'consent'
+  assert.equal report.transactions[1].operations[0].authorized,yes
+  assert.equal report.transactions[1].operations[0].maintainOnly,no
+  forEvery word in ['Authorize full','Additional signer','Other signers','threshold','may mint','revoke','Clawback','New trustlines','sponsorships']
+    assert.ok screen(report).includes(word),word
+  row.signers.shift()
+  snapshot.sac.ledger = 2
+  assert.match screen(client.previewRelease(coin,pair,snapshot)),/evidence is incomplete/
+  assert.deepEqual client.previewRelease(coin,pair,snapshot).transactions,[]
+  row.signers = [null]
+  snapshot.sac.ledger = 1
+  snapshot.sac.admin = 'bad'
+  assert.equal client.previewRelease(coin,pair,snapshot).controls.sac.state,'unknown'
+  snapshot.issuer = null
+  report = client.previewRelease coin,pair,snapshot
+  assert.deepEqual report.transactions,[]
+  assert.match screen(report),/No envelopes built/
+  assert.match screen(report),/Freeze and clawback/
+
+# Domain binding and locking are conditional. Never imply a lock if the
+# creator opted out or a precise plan cannot yet be computed.
+test '001 · no invention of domain, distribution or supply policy', ->
+  draft = Object.assign {},coin,{site:'',allocation:'',issue:'0.1',policy:'replenishable'}
+  {pair,snapshot,gift} = client.exampleRelease draft
+  assert.equal gift,null
+  report = client.previewRelease draft,pair,snapshot
+  assert.equal report.later,null
+  assert.deepEqual report.transactions.map((s) -> s.phase),['setup','issue']
+  assert.equal report.transactions[1].operations.length,1
+  assert.match screen(report),/No lock proposed/
+  draft.policy = 'undecided'
+  assert.deepEqual client.previewRelease(draft,pair,snapshot).transactions,[]
+  draft.policy = 'limited-edition'
+  assert.match screen(client.previewRelease(draft,pair,snapshot)),/No home domain/
+  draft.site = 'a'.repeat(30) + '.example'
+  assert.throws (-> client.previewRelease(draft,pair,snapshot)),/32 bytes/
+
+# Enforce the ledger field widths as the fee and sequence accumulate.
+test '001 · reject over-allocation, duplicate holders and overflow before returning any plan', ->
+  {pair,snapshot,gift} = client.exampleRelease coin
+  run = -> client.previewRelease coin,pair,snapshot,gift
+  gift.amount = '104.0000001'
+  assert.throws run,/exceeds/
+  gift.amount = '104'
+  assert.equal run().later.remaining,'0'
+  gift.recipient = pair.distributor
+  assert.throws run,/different holders/
+  gift.recipient = pair.issuer
+  assert.throws run,/issuer/
+  gift.recipient = client.exampleRelease(coin).gift.recipient
+  snapshot.issuer.sequence = '9223372036854775806'
+  assert.throws run,/sequence/
+  snapshot.issuer.sequence = '10'
+  snapshot.stats.inclusionFee.p90 = '4294967295'
+  assert.throws run,/fee/
+
+# The local receipt must match every transaction while the public site
+# stays free of transaction hashes, recipient details and private inputs.
+test '001 · Kofu receipt maps the rehearsal without leaking it into the public export', ->
+  {pair,snapshot,gift} = client.exampleRelease coin
+  report = client.previewRelease coin,pair,snapshot,gift
+  html = client.sampleReceipt('examples/spud',coin).files['index.html']
+  published = client.site('examples/spud',coin).files['index.html']
+  forEvery step in report.transactions
+    assert.ok html.includes(step.digest)
+    assert.ok not published.includes(step.digest)
+  assert.match html,/103 SPUD/
+  assert.match html,/Fixed supply unverified/
+  assert.ok not published.includes(gift.recipient)
+  draft = Object.assign {},coin,{policy:'undecided',allocation:''}
+  assert.match client.sampleReceipt('examples/spud',draft).files['index.html'],/Choose a supply policy/
+  draft.policy = 'replenishable'
+  assert.match client.sampleReceipt('examples/spud',draft).files['index.html'],/could issue more later/
+
+# The setup quote fits to the last stroop. An additional gift fee still
+# needs its own budget, even when there are enough SPUD to give away.
+test '001 · distinguish future fees from launch funding and reuse existing domain bindings', ->
+  {pair,snapshot,gift} = client.exampleRelease coin
+  snapshot.issuer.home_domain = coin.site
+  snapshot.distributor.balances[0].balance = '1.50001'
+  report = client.previewRelease coin,pair,snapshot,gift
+  assert.equal report.costs.distributor.shortfallXlm,'0'
+  assert.match screen(report),/later transfer fee/
+  assert.deepEqual report.transactions.map((step) -> step.phase),['setup','issue','later']
+  snapshot.distributor.subentry_count = 1
+  line = {asset_type:'credit_alphanum4',asset_code:'SPUD',asset_issuer:pair.issuer,is_authorized:yes,buying_liabilities:'1',balance:'2',limit:'4'}
+  snapshot.distributor.balances.push line
+  raised = client.previewRelease coin,pair,snapshot
+  assert.equal raised.transactions[0].operations[0].limit,'107.0000000'
+  assert.equal raised.costs.addedReserveXlm,'0'
+  line.balance = '922337203685.4775806'
+  line.limit = '922337203685.4775807'
+  line.buying_liabilities = '0'
+  assert.deepEqual client.previewRelease(coin,pair,snapshot).transactions,[]
+
+# Keep the SDK's high-level builder as a separate reference. Construct
+# the expected operations independently of Penny and compare every byte,
+# including source overrides, amounts, thresholds, fees and payer order.
+test '001 · release bytes agree with the high-level SDK for each operation and policy', ->
+  forEvery code in ['SPUD','SPUDLONGCODE']
+    forEvery policy in ['limited-edition','replenishable']
+      forEvery consent in [yes,no]
+        draft = Object.assign {},coin,{code:code,policy:policy}
+        {pair,snapshot,gift} = client.exampleRelease draft
+        gift.amount = '0.0000001'
+        snapshot.issuer.flags.auth_required = consent
+        snapshot.issuer.thresholds.high_threshold = 3
+        snapshot.issuer.sequence = '9223372036854775804'
+        snapshot.distributor.sequence = '9007199254740993'
+        rate = if policy is 'limited-edition' then '2147483647' otherwise '4294967295'
+        snapshot.stats.inclusionFee.p90 = rate
+        report = client.previewRelease draft,pair,snapshot,gift
+        issuer = make Account pair.issuer,snapshot.issuer.sequence
+        cafe = make Account pair.distributor,snapshot.distributor.sequence
+        token = make Asset code,pair.issuer
+        expected = []
+        add = (phase,payer,ops) ->
+          builder = make TransactionBuilder payer,{networkPassphrase:Networks.TESTNET,fee:rate,timebounds:{minTime:0,maxTime:1}}
+          forEvery op in ops
+            builder.addOperation op
+          tx = builder.build()
+          expected.push [phase,tx.toXDR(),Buffer.from(tx.hash()).toString('hex')]
+        add 'setup',cafe,[Operation.changeTrust({source:pair.distributor,asset:token,limit:'104'})]
+        if consent
+          add 'consent',issuer,[Operation.setTrustLineFlags({trustor:pair.distributor,asset:token,flags:{authorized:yes,authorizedToMaintainLiabilities:no}})]
+        add 'domain',issuer,[Operation.setOptions({homeDomain:draft.site})]
+        ops = [Operation.payment({asset:token,destination:pair.distributor,amount:'104'})]
+        if policy is 'limited-edition'
+          ops.push Operation.setOptions({masterWeight:0,lowThreshold:1,medThreshold:1,highThreshold:3})
+        add 'issue',issuer,ops
+        add 'later',cafe,[Operation.payment({source:pair.distributor,destination:gift.recipient,asset:token,amount:gift.amount})]
+        assert.deepEqual report.transactions.map((step) -> [step.phase,step.xdr,step.digest]),expected
+        assert.equal report.later.remaining,'103.9999999'
+        assert.deepEqual client.reviewRelease(report,draft,pair,snapshot,gift),report
+
+# A previous successful comparison cannot be reused after the snapshot
+# changes. Rejected or edited reports cannot poison a later preview.
+test '001 · rebuild every review from fresh fees, sequence, controls and gift inputs', ->
+  {pair,snapshot,gift} = client.exampleRelease coin
+  original = client.previewRelease coin,pair,snapshot,gift
+  candidate = structuredClone original
+  verify = -> client.reviewRelease(candidate,coin,pair,snapshot,gift)
+  assert.deepEqual verify(),original
+  forEvery change in [[snapshot.stats.inclusionFee,'p90','101'],[snapshot.distributor,'sequence','21'],[snapshot.sac,'admin',pair.distributor],[gift,'amount','2']]
+    [row,key,next] = change
+    saved = row[key]
+    row[key] = next
+    assert.throws verify,/Reject/
+    row[key] = saved
+  candidate.transactions[0].operations[0].limit = '105.0000000'
+  assert.throws verify,/Reject/
+  assert.deepEqual client.previewRelease(coin,pair,snapshot,gift),original

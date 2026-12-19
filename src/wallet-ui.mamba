@@ -1,0 +1,108 @@
+# Guided wallet checks. Keep public wallet selection in memory only.
+# Sample mode never reaches the network. Live reads use the two typed
+# public addresses and never substitute the demonstration accounts.
+grab {sampleWallets} from './sample'
+grab {checkWallets} from './testnet'
+grab {asset,holder} from './classic'
+grab {terminal} from './terminal'
+
+# walletRows describes the two payers side by side in the same units.
+# A balance includes XLM held for reserves and open sell offers.
+walletRows = (ui,title,row) ->
+  ui.say '\n  ' + ui.gold(title) + '   ' + row.address
+  if row.active
+    ui.say '  Balance ' + row.balanceXlm + '   ·   Reserved ' + row.reservedXlm + '   ·   Sell offers ' + row.sellingLiabilitiesXlm + ' XLM'
+  otherwise
+    ui.say '  Not active on Stellar testnet'
+  ui.say '  Additional reserve ' + row.addedReserveXlm + '   ·   Fees ' + row.estimatedFeesXlm + '   ·   Shortfall ' + row.shortfallXlm + ' XLM'
+  if row.operations.length
+    ui.say '  ' + row.operations.join('  →  ')
+
+# printQuote explains the next step without presenting a reserve as a
+# fee or implying that a future lock has already been applied.
+printQuote = (ui,report) ->
+  sample = report.source is 'sample'
+  header = if sample then 'EXAMPLE   /   FICTIONAL BALANCES' otherwise 'TESTNET   /   LEDGER ' + report.ledger + '   /   ' + report.closedAt
+  ui.say '\n  ' + ui.gold('PENNY   /   ' + header)
+  ui.say '  Proposed issue   ' + report.issue + ' ' + report.code + ' to ' + (report.allocation or 'the distributor')
+  ui.say '  Each wallet pays for its own operations. Reserves stay in the wallet.'
+  ui.say '  Fee estimate     ' + report.estimatedFeesXlm + ' XLM for ' + report.operationCount + ' operations'
+  ui.say '  Extra reserve    ' + report.addedReserveXlm + ' XLM must stay in the accounts'
+  ui.say '  Per operation    ' + report.estimatedFeeStroops + ' stroops estimated · ' + report.baseFeeStroops + ' minimum'
+  walletRows ui,'Issuer',report.issuer
+  walletRows ui,'Distributor',report.distributor
+  if report.activation.operations.length
+    ui.say '\n  Funding wallet · ' + report.activation.estimatedFeesXlm + ' XLM for ' + report.activation.operations.join(', ')
+  ui.say '\n  A trustline is permission to receive this issuer’s token.'
+  if report.trustline.room isnt null
+    ui.say '  Receiving room   ' + report.trustline.room + ' ' + report.code
+  if report.lockRequested
+    ui.say '  ! A permanent lock could strand all XLM left in the issuer.'
+    ui.say '    After covering shortfalls and paying estimated fees, ' + report.issuerBalanceAtRiskXlm + ' XLM would remain.'
+    ui.say '    Included issuer reserve at risk · ' + report.issuerReserveAtRiskXlm + ' XLM'
+    ui.say '    Use a dedicated issuer. Keep operating funds elsewhere.'
+  if report.checksPassed
+    ui.say '\n  ' + ui.gold('Balance and trustline checks passed.')
+  otherwise
+    ui.say '\n  ' + ui.gold('Next steps before issuance')
+    forEvery fix,i in report.fixes
+      ui.say '  ' + (i + 1) + '. ' + fix
+  ui.say '\n  Ownership and supply cap unverified. No funds moved.'
+
+# requestPair validates both G addresses before calling Horizon. Retry a
+# bad address locally, with no echo of a possible secret in diagnostics.
+requestPair = (ui,coin) ->
+  ui.say '\n  Use only public Stellar testnet G addresses from wallets you control.'
+  ui.say '  Confirm you control both wallets before funding either one.'
+  ui.say '  Horizon receives both addresses. Signing records them in the local journal.'
+  ui.say '  Never enter a seed, recovery phrase or private key. /cancel exits.'
+  pair = {}
+  forEvery role in ['issuer','distributor']
+    prompt = if role is 'issuer' then 'Issuer · creates the token' otherwise 'Distributor · holds the initial supply'
+    until pair[role]
+      value = waitForIt ui.ask prompt
+      attempt
+        if role is 'issuer'
+          asset coin.code,value
+        otherwise
+          holder asset(coin.code,pair.issuer),value
+        pair[role] = value
+      onFail error
+        ui.say '  ! ' + error.message
+  pair
+
+# walletGuide is shared by the draft menu and the standalone command.
+# The first two choices show the before/after of opening a trustline.
+walletGuide = (ui,project,mode,json,io) ->
+  if not mode
+    index = waitForIt ui.choose 'Check wallets and costs',[
+      'Example · before adding the trustline'
+      'Example · after adding the trustline'
+      'Read my public addresses on Stellar testnet'
+      'Back'
+    ]
+    return 0 if index is 3
+    mode = ['--sample','--prepared','--testnet'][index]
+  if mode is '--testnet'
+    pair = waitForIt requestPair(ui,project)
+    report = waitForIt checkWallets(project,pair,io.fetch)
+  otherwise
+    report = sampleWallets project,mode is '--prepared'
+  if json
+    io.stdout.write JSON.stringify(report) + '\n'
+  otherwise
+    printQuote ui,report
+  if mode is '--testnet' and not report.checksPassed then 3 otherwise 0
+
+# walletCommand leaves stdout clean for JSON. Even then addresses are
+# requested through stdin, never command arguments or environment values.
+walletCommand = (io,coin,mode,json) ->
+  output = if json then io.stderr otherwise io.stdout
+  ui = terminal io.stdin,output,not Object.hasOwn(io.env,'NO_COLOR')
+  attempt
+    result = waitForIt walletGuide(ui,coin,mode,json,io)
+    return result
+  regardless
+    ui.close()
+
+share {walletCommand,walletGuide,printQuote,requestPair}

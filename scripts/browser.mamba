@@ -1,0 +1,215 @@
+# Rendered-site acceptance runs separately from the network-free suite
+# because it needs a local Playwright Chromium installation.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {createServer} from 'node:http'
+grab {once} from 'node:events'
+grab {chromium} from 'playwright'
+grab {load} from '../dist/storage'
+grab {stellar,readProject} from '..'
+client = stellar {network:'testnet'}
+root = 'examples/spud'
+coin = readProject load(root)
+
+# Force reduced motion to stabilize geometry. Verify real fragment
+# navigation, loaded font faces, artwork and every screen width.
+test '001 · both Kofu designs render at phone, tablet and desktop widths', (t) ->
+  browser = waitForIt chromium.launch()
+  t.after -> browser.close()
+  forEvery theme in ['sunny','ink']
+    bundle = client.site root,coin,undefined,theme
+    server = createServer client.handler(bundle)
+    server.listen 0,'127.0.0.1'
+    waitForIt once(server,'listening')
+    attempt
+      address = 'http://127.0.0.1:' + server.address().port + '/'
+      page = waitForIt browser.newPage {reducedMotion:'reduce'}
+      errors = []
+      page.on 'pageerror',(error) -> errors.push error.message
+      page.on 'requestfailed',(req) -> errors.push req.url()
+      page.on 'response',(response) ->
+        errors.push response.url() unless response.ok()
+      waitForIt page.goto address
+      waitForIt page.evaluate -> document.fonts.ready
+      forEvery width in [320,390,768,820,1440]
+        waitForIt page.setViewportSize {width:width,height:900}
+        state = waitForIt page.evaluate ->
+          {
+            width:document.documentElement.scrollWidth
+            clipped:Array.from(document.querySelectorAll('h1,h2,p,a,code,strong,.status,.spark,img')).some((el) -> el.getBoundingClientRect().right > window.innerWidth or el.getBoundingClientRect().left < 0)
+            hero:document.querySelector('h1').textContent
+            address:document.querySelector('code').textContent
+            icon:document.querySelector('.medal img').naturalWidth
+            font:document.fonts.check('bold 18px DM')
+            motion:getComputedStyle(document.querySelector('.medal img')).animationName
+          }
+        assert.equal state.width,width
+        assert.ok not state.clipped,theme + ' at ' + width
+        assert.equal state.hero,coin.name
+        assert.equal state.address,bundle.issuer
+        assert.equal state.icon,960
+        assert.ok state.font
+        assert.equal state.motion,'none'
+        if process.env.PENNY_SHOTS and width in [390,1440]
+          waitForIt page.screenshot {path:process.env.PENNY_SHOTS + '/' + theme + '-' + width + '.png',fullPage:yes}
+      forEvery link in ['#story','#asset','#top']
+        waitForIt page.locator('a[href="' + link + '"]').first().click()
+        assert.equal page.url(),address + link
+      assert.deepEqual errors,[]
+      waitForIt page.close()
+    regardless
+      server.close()
+
+# Check that users can reach the precise transaction behind each amount,
+# including when viewing a 64-character hash on a narrow phone.
+test '001 · the Kofu receipt links each phase to its own decoded evidence', (t) ->
+  browser = waitForIt chromium.launch()
+  t.after -> browser.close()
+  server = createServer client.handler(client.sampleReceipt(root,coin))
+  server.listen 0,'127.0.0.1'
+  waitForIt once(server,'listening')
+  t.after -> server.close()
+  page = waitForIt browser.newPage()
+  errors = []
+  page.on 'pageerror',(error) -> errors.push error.message
+  page.on 'response',(response) ->
+    errors.push response.url() unless response.ok()
+  url = 'http://127.0.0.1:' + server.address().port + '/'
+  waitForIt page.goto url
+  waitForIt page.evaluate -> document.fonts.ready
+  assert.equal (waitForIt page.locator('.proof').count()),4
+  assert.equal (waitForIt page.locator('img').evaluate((el) -> el.naturalWidth)),960
+  assert.ok (waitForIt page.evaluate(-> document.fonts.check('bold 20px Fraunces')))
+  forEvery width in [320,390,768,820,1440]
+    waitForIt page.setViewportSize {width:width,height:960}
+    assert.equal (waitForIt page.evaluate(-> document.documentElement.scrollWidth)),width
+    if process.env.PENNY_SHOTS and width in [390,1440]
+      waitForIt page.screenshot {path:process.env.PENNY_SHOTS + '/release-' + width + '.png'}
+  # The recovery exercise changes explanations without any RPC access.
+  forEvery width in [390,1440]
+    waitForIt page.setViewportSize {width:width,height:940}
+    forEvery choice in ['failed','confirmed','held']
+      waitForIt page.locator('input[value="' + choice + '"]').check()
+      assert.ok (waitForIt page.locator('.outcomes .' + choice).isVisible())
+      assert.equal (waitForIt page.locator('.outcomes > div:not(.switches):visible').count()),1
+      assert.equal (waitForIt page.evaluate(-> document.documentElement.scrollWidth)),width
+    if process.env.PENNY_SHOTS
+      waitForIt page.locator('#recovery').screenshot {path:process.env.PENNY_SHOTS + '/recovery-' + width + '.png'}
+  forEvery link in ['#tx-0','#tx-1','#tx-2','#tx-3','#evidence','#review']
+    waitForIt page.locator('a[href="' + link + '"]').click()
+    assert.equal page.url(),url + link
+    assert.ok (waitForIt page.locator(link).isVisible())
+  assert.deepEqual errors,[]
+  waitForIt page.close()
+
+# The public checklist has no wallet fields, no external assets, and a
+# wrapping revision fingerprint even on narrow phones.
+test '001 · private qualification page separates rehearsal from spending', (t) ->
+  {qualificationPage,qualification} = require '..'
+  sheet = qualificationPage root
+  server = createServer client.handler(sheet)
+  server.listen 0,'127.0.0.1'
+  waitForIt once(server,'listening')
+  t.after -> server.close()
+  browser = waitForIt chromium.launch()
+  t.after -> browser.close()
+  page = waitForIt browser.newPage {reducedMotion:'reduce'}
+  waitForIt page.goto('http://127.0.0.1:' + server.address().port + '/', {waitUntil:'networkidle'})
+  assert.equal (waitForIt page.locator('code').first().innerText()),qualification(root).revision
+  assert.equal (waitForIt page.locator('input:not([type=radio]),button,script,form').count()),0
+  assert.equal (waitForIt page.locator('img').evaluate((el) -> el.naturalWidth)),960
+  forEvery width in [320,390,768,820,1440]
+    waitForIt page.setViewportSize {width:width,height:960}
+    assert.equal (waitForIt page.evaluate(-> document.documentElement.scrollWidth)),width
+    if process.env.PENNY_SHOTS and width in [390,1440]
+      waitForIt page.screenshot {path:process.env.PENNY_SHOTS + '/qualify-' + width + '.png',fullPage:yes}
+
+  forEvery choice in ['failed','confirmed','held']
+    waitForIt page.locator('input[value="' + choice + '"]').check()
+    assert.ok (waitForIt page.locator('.outcomes .' + choice).isVisible())
+    assert.equal (waitForIt page.locator('.outcomes > div:not(.switches):visible').count()),1
+  if process.env.PENNY_SHOTS
+    waitForIt page.locator('input[value="failed"]').check()
+    waitForIt page.locator('#recovery').screenshot {path:process.env.PENNY_SHOTS + '/launch-practice.png'}
+
+# The launch page is only served inside this test. A successful browser
+# render is never recorded as proof that a public website was published.
+test '001 · simulated opening shows the whole treasury issue with its own Horizon link', (t) ->
+  {scenario} = require '../test/support/launch.mamba'
+  s = scenario t
+  waitForIt s.launch()
+  snapshot = waitForIt s.recover()
+  server = createServer client.handler(snapshot.bundle)
+  server.listen 0,'127.0.0.1'
+  waitForIt once(server,'listening')
+  t.after -> server.close()
+  browser = waitForIt chromium.launch()
+  t.after -> browser.close()
+  page = waitForIt browser.newPage {reducedMotion:'reduce'}
+  waitForIt page.goto('http://127.0.0.1:' + server.address().port + '/', {waitUntil:'networkidle'})
+  assert.equal (waitForIt page.locator('#asset a').last().getAttribute('href')),'https://horizon.stellar.org/transactions/' + s.tx.hash
+  assert.ok (waitForIt page.locator('#asset').innerText()).includes('104 SPUD')
+  forEvery width in [320,390,768,820,1440]
+    waitForIt page.setViewportSize {width:width,height:960}
+    assert.equal (waitForIt page.evaluate(-> document.documentElement.scrollWidth)),width
+    assert.equal (waitForIt page.evaluate(-> document.querySelector('.medal img').naturalWidth)),960
+
+# Follow every real gallery link and exercise all three authored choices.
+# Chromium must not reach any external origin, even for fonts or logos.
+test '001–010 · ten stories and receipts plus 27 choices at five widths', (t) ->
+  {gallery} = require './gallery.mamba'
+  {episodes} = require './episodes.mamba'
+  server = createServer gallery()
+  server.listen 0,'127.0.0.1'
+  waitForIt once(server,'listening')
+  t.after -> server.close()
+  origin = 'http://127.0.0.1:' + server.address().port
+  browser = waitForIt chromium.launch()
+  t.after -> browser.close()
+  page = waitForIt browser.newPage {reducedMotion:'reduce'}
+  errors = []
+  waitForIt page.route '**/*',(route) ->
+    if not route.request().url().startsWith(origin + '/')
+      errors.push route.request().url()
+      return route.abort()
+    route.continue()
+  page.on 'response',(response) ->
+    errors.push response.url() unless response.ok()
+  page.on 'pageerror',(error) -> errors.push error.message
+  sizes = ->
+    waitForIt page.evaluate -> document.fonts.ready
+    forEvery width in [320,390,768,820,1440]
+      waitForIt page.setViewportSize {width:width,height:960}
+      assert.equal (waitForIt page.evaluate(-> document.documentElement.scrollWidth)),width,page.url()
+      cut = waitForIt page.evaluate ->
+        Array.from(document.querySelectorAll('h1,h2,p,a,code,strong,.status,.spark,img')).filter((el) -> el.getBoundingClientRect().right > window.innerWidth + 1 or el.getBoundingClientRect().left < -1).map((el) -> el.textContent)
+      assert.deepEqual cut,[],page.url() + ' ' + width
+  waitForIt page.goto origin
+  waitForIt sizes()
+  assert.equal (waitForIt page.locator('.cards .card').count()),10
+  if process.env.PENNY_SHOTS
+    waitForIt page.screenshot {path:process.env.PENNY_SHOTS + '/collection.png',fullPage:yes}
+  forEvery slug in ['spud'].concat(episodes)
+    waitForIt page.locator('a[href="/' + slug + '/receipt.html"]').click()
+    waitForIt page.waitForURL origin + '/' + slug + '/receipt.html'
+    assert.equal (waitForIt page.locator('h1').textContent()),readProject(load('examples/' + slug)).name
+    assert.equal (waitForIt page.locator('.proof').count()),4
+    assert.ok (waitForIt page.locator('#evidence').textContent()).includes('Expired')
+    waitForIt sizes()
+    waitForIt page.locator('header a[href="/"]').click()
+    waitForIt page.locator('a[href="/' + slug + '/index.html"]').click()
+    waitForIt page.waitForURL origin + '/' + slug + '/index.html'
+    project = readProject load('examples/' + slug)
+    assert.equal (waitForIt page.locator('h1').textContent()),project.name
+    assert.equal (waitForIt page.locator('.medal img').evaluate((el) -> el.naturalWidth)),960
+    assert.equal (waitForIt page.locator('.answer p:visible').count()),0
+    unless slug is 'spud'
+      forEvery n in [0,1,2]
+        waitForIt page.locator('.answer label').nth(n).click()
+        assert.equal (waitForIt page.locator('.answer p:visible').count()),1
+        assert.ok (waitForIt page.locator('#result-' + n).isVisible())
+    waitForIt sizes()
+    if process.env.PENNY_SHOTS
+      waitForIt page.screenshot {path:process.env.PENNY_SHOTS + '/' + slug + '.png',fullPage:yes}
+    waitForIt page.locator('nav a[href="/"]').click()
+  assert.deepEqual errors,[]

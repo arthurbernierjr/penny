@@ -1,0 +1,100 @@
+# A series is local editorial data. Only explicitly listed projects are
+# inspected. The command never discovers keys, creates journals, signs,
+# sends, updates a public register or makes a network request.
+grab {realpathSync} from 'node:fs'
+grab {join} from 'node:path'
+grab {fields} from './plan'
+grab {readPublic} from './site'
+grab {qualification} from './qualification'
+grab {exampleRelease,previewRelease,reviewRelease} from './release'
+grab {archiveRelease,replayArchive} from './archive'
+grab {toBaseUnits,fromBaseUnits} from './amount'
+{version} = require '../package.json'
+
+# A draft has an estimate for the example setup and issue. A later gift
+# is a separate decision. An archive has a historical opening fee only.
+inspectSlot = (folder,row) ->
+  if row.kind is 'draft'
+    {coin,revision} = qualification folder
+    unless row.pin is revision
+      panic make Error 'Draft changed. Review its source, story and image before replacing the revision.'
+    {pair,snapshot} = exampleRelease coin
+    report = previewRelease coin,pair,snapshot
+    reviewRelease report,coin,pair,snapshot
+    unless report.transactions.some((step) -> step.phase is 'issue')
+      panic make Error 'Choose a policy before rehearsing the issue.'
+    return {coin,estimateXlm:report.costs.estimatedFeesXlm}
+  {record} = JSON.parse readPublic(folder,'archive.json',3000000)
+  replayArchive record,row.pin
+  {coin,proof} = record
+  {coin,version:record.version,feeXlm:proof.feeXlm,transaction:proof.transaction,ledger:proof.ledger,issuer:proof.issuer}
+
+# A revision is pinned independently of the folder name. One bad slot
+# must not stop a later episode from being checked on the same run.
+seriesReport = (folder) ->
+  root = realpathSync folder
+  list = JSON.parse readPublic(root,'series.json',131072)
+  unless Array.isArray(list) and list.length <= 104
+    panic make Error 'Use a list of up to 104 episodes in series.json.'
+  slots = make Set()
+  codes = make Set()
+  domains = make Set()
+  rows = []
+  fees = BigInt(0)
+  archived = 0
+  held = 0
+  forEvery row in list
+    fields row,['episode','folder','code','kind','pin','steps','recovery']
+    {episode,code,kind,steps,recovery} = row
+    unless Number.isInteger(episode) and episode >= 1 and episode <= 104 and not slots.has(episode) and typeof row.folder is 'string' and /^[a-z0-9][a-z0-9_-]{0,79}$/.test(row.folder) and typeof code is 'string' and /^[A-Za-z0-9]{1,12}$/.test(code) and not codes.has(code.toUpperCase()) and kind in ['draft','archive'] and (steps is null or (Number.isSafeInteger(steps) and steps >= 0)) and typeof recovery is 'string' and recovery.length <= 240 and not /[\x00-\x1f\x7f-\x9f]|S[A-Z2-7]{55}/.test(recovery)
+      panic make Error 'Use unique episode numbers and tickers, a direct subfolder, draft or archive, a step count and a short public note.'
+    slots.add episode
+    codes.add code.toUpperCase()
+    reason = 'Check the folder, source files and trusted pin.'
+    attempt
+      dir = join root,row.folder
+      unless realpathSync(dir) is dir
+        panic make Error 'Use an original folder.'
+      detail = inspectSlot dir,row
+      {coin} = detail
+      reason = 'Check the code and distinct domain.'
+      unless code is coin.code and not domains.has(coin.site)
+        panic make Error 'Check the ticker and use a distinct domain.'
+      domains.add coin.site
+      if kind is 'archive'
+        fees += BigInt(toBaseUnits(detail.feeXlm))
+        archived += 1
+      rows.push Object.assign({},row,detail,{status:kind})
+    onFail error
+      held += 1
+      rows.push {episode,code,status:'held',reason:reason}
+  rows.sort (a,b) -> a.episode - b.episode
+  {version,offline:yes,archived,held,drafts:list.length - archived - held,open:104 - list.length,openingFeesXlm:fromBaseUnits(String(fees)),rows}
+
+# Keep archives on stdout only on explicit request. A held episode is
+# visible to a reader and returns exit 3 to a build or regression check.
+seriesCommand = (args,io) ->
+  archive = args[0] is 'archive'
+  json = args.length is 3 and args[2] is '--json'
+  unless args[1] and not args[1].startsWith('-') and (json or (not archive and args.length is 2))
+    io.stderr.write 'Use penny series <folder> [--json] or penny archive <folder> --json. Both are offline.\n'
+    return 2
+  attempt
+    if archive
+      io.stdout.write JSON.stringify(archiveRelease(args[1])) + '\n'
+      return 0
+    report = seriesReport args[1]
+    if json
+      io.stdout.write JSON.stringify(report) + '\n'
+    otherwise
+      io.stdout.write 'PENNY  /  OFFLINE SERIES  /  v' + version + '\n'
+      forEvery row in report.rows
+        io.stdout.write String(row.episode).padStart(3,'0') + '  ' + row.code.padEnd(12) + '  ' + row.status + (if row.reason then ' · ' + row.reason otherwise '') + '\n'
+      io.stdout.write report.drafts + ' drafts · ' + report.archived + ' archived · ' + report.held + ' held · ' + report.open + ' open slots\n'
+      io.stdout.write 'Recorded issue fees ' + report.openingFeesXlm + ' XLM. No wallet or live checks.\n'
+    if report.held then 3 otherwise 0
+  onFail error
+    io.stderr.write 'Check the local series.json or completed release. Keep original records. No payment attempted.\n'
+    1
+
+share {seriesReport,seriesCommand}

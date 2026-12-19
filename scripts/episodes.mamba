@@ -1,0 +1,4 @@
+# The series order is editorial. Only the checkout tools know the lineup.
+# The Penny CLI and SDK do not depend on these codes, numbers or paths.
+episodes = ['local','tabs','semi','sync','auntie','cord','rtfm','friday','plate']
+share {episodes}

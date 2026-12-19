@@ -1,0 +1,134 @@
+# Public draft format shared by the CLI and library. Only a narrow,
+# line-oriented subset of MambaScript is accepted. No project is imported.
+grab {asset} from './classic'
+grab {positive} from './amount'
+grab {plan,review} from './plan'
+
+# Repeated-byte public addresses and a fixed sequence give every offline
+# project the same reproducible sandbox. There are no signing credentials.
+sandbox = Object.freeze {
+  issuer:'GAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQDZ7H'
+  distributor:'GABAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEJXA'
+  sequence:'10'
+}
+
+labels = Object.freeze {
+  name:'Token name'
+  code:'Asset code'
+  issue:'Initial supply'
+  policy:'Who can issue more?'
+  allocation:'Who receives the first issue?'
+  image:'Logo file'
+  story:'Story file'
+  site:'Website domain'
+}
+policies = Object.freeze ['undecided','limited-edition','replenishable']
+keys = Object.keys labels
+defaults = Object.freeze {policy:'undecided',allocation:'',image:'',story:'',site:''}
+
+# validate('issue','104') delegates to the same arithmetic used for XDR.
+# All fields are public. Reject likely seeds and terminal controls before
+# displaying or writing a value. Paths are references only, never opened.
+validate = (key,value) ->
+  unless typeof value is 'string' and value.length <= 240 and value.trim() is value and not /[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]|S[A-Z2-7]{55}/.test(value)
+    panic make TypeError 'Use up to 240 public characters without controls, keys or outer spaces.'
+  if key is 'name' and not value
+    panic make TypeError 'Give your token a name.'
+  if key is 'code'
+    asset value,sandbox.issuer
+  if key is 'issue'
+    positive value
+  if key is 'policy' and value not in policies
+    panic make TypeError 'Choose undecided, limited-edition or replenishable.'
+  if key in ['story','image'] and value
+    unless /^(?:\.\/)?[a-zA-Z0-9_-][a-zA-Z0-9_./ -]*$/.test(value) and not /\/\.|\/\/|\/$/.test(value)
+      panic make TypeError 'Use a relative project file such as art/spud.png.'
+  if key is 'site' and value
+    unless /^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[A-Za-z]{2,63}$/.test(value)
+      panic make TypeError 'Use a domain such as spud.example without a scheme or path.'
+  value
+
+# Normalize older three-field SPUD drafts. Closed field names prevent a
+# misspelled instruction or a private key field from disappearing quietly.
+normalize = (data) ->
+  record = Object.assign {},defaults
+  forEvery key in Reflect.ownKeys(data)
+    unless Object.hasOwn(labels,key) and Object.hasOwn(Object.getOwnPropertyDescriptor(data,key),'value')
+      panic make TypeError 'Unknown project field. Use public Penny fields only.'
+    record[key] = data[key]
+  forEvery key in keys
+    validate key,record[key]
+  Object.freeze record
+
+# readProject(text) recognizes literal single-quoted fields only. Escapes
+# are restricted to backslash and apostrophe. Reject expressions, calls,
+# includes and trailing statements without evaluating any MambaScript.
+readProject = (text) ->
+  unless typeof text is 'string' and Buffer.byteLength(text) <= 8192
+    panic make RangeError 'Keep penny.mamba within 8192 bytes.'
+  if /S[A-Z2-7]{55}/.test(text)
+    panic make SyntaxError 'Remove private credentials from penny.mamba, including comments.'
+  data = {}
+  state = 'start'
+  forEvery line,i in text.split(/\r?\n/)
+    continue if /^ *(#(?!##).*)?$/.test(line)
+    prefix = 'penny.mamba line ' + (i + 1) + ' · '
+    if state is 'start' and line is 'coin ='
+      state = 'body'
+      continue
+    if state is 'body' and line is 'share coin'
+      state = 'end'
+      continue
+    entry = /^  ([a-z]+): '((?:[^'\\]|\\['\\])*)'$/.exec(line)
+    unless state is 'body' and entry
+      panic make SyntaxError prefix + "Use coin =, two-space indented fields like code: 'SPUD', then share coin."
+    key = entry[1]
+    unless Object.hasOwn(labels,key) and not Object.hasOwn(data,key)
+      panic make SyntaxError prefix + 'Unknown or duplicate field. Keep keys outside the project.'
+    attempt
+      data[key] = validate key,entry[2].replace(/\\(['\\])/g,'$1')
+    onFail error
+      panic make SyntaxError prefix + key + ' · ' + error.message
+  unless state is 'end'
+    panic make SyntaxError 'End penny.mamba with share coin.'
+  unless data.name and data.code and data.issue
+    panic make SyntaxError 'Include name, code and issue in penny.mamba.'
+  normalize data
+
+# writeProject(data) creates a deterministic module. The optional original
+# preserves the creator's comments and field order during a guided edit.
+writeProject = (data,original = '') ->
+  record = normalize data
+  readProject original if original
+  lines = []
+  used = make Set()
+  forEvery line in original.split(/\r?\n/)
+    break if line is 'share coin'
+    match = /^  ([a-z]+): /.exec(line)
+    if match
+      lines.push formatField(match[1],record[match[1]])
+      used.add match[1]
+    otherwise
+      lines.push line
+  unless original
+    lines = ['# Public Penny draft. Keep wallet keys out of this file.','coin =']
+  forEvery key in keys
+    lines.push formatField(key,record[key]) unless used.has(key)
+  lines.push 'share coin'
+  suffix = if original then original.slice(original.lastIndexOf('\nshare coin') + 11) otherwise '\n'
+  lines.join('\n') + suffix
+
+# formatField("name", "Auntie's") escapes literal apostrophes for MambaScript.
+formatField = (key,value) ->
+  "  " + key + ": '" + value.replace(/['\\]/g,"\\$&") + "'"
+
+# Preview uses only the initial payment fields. A digest authenticates no
+# artwork, distribution promises, authority settings or supply cap.
+preview = (data) ->
+  project = normalize data
+  coin = {name:project.name,code:project.code,issue:project.issue}
+  draft = plan coin,sandbox
+  payment = review draft,coin,sandbox
+  Object.freeze {project:project,draft:draft,payment:payment}
+
+share {sandbox,labels,policies,validate,normalize,readProject,writeProject,preview}

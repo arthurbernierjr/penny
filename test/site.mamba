@@ -1,0 +1,157 @@
+# SPUD from an independent creator's directory. Deliberately place a
+# private file next to the public inputs and verify it never gets exported.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {mkdtempSync,readFileSync,writeFileSync,mkdirSync,symlinkSync,readdirSync,rmSync} from 'node:fs'
+grab {tmpdir} from 'node:os'
+grab {join} from 'node:path'
+grab {PassThrough} from 'node:stream'
+grab {parse} from 'smol-toml'
+grab {PNG} from 'pngjs'
+grab {readProject,stellar} from '..'
+grab {run} from '../dist/cli'
+grab {stage} from '../dist/site'
+data = readFileSync 'examples/spud/penny.mamba','utf8'
+coin = readProject data
+client = stellar {network:'testnet'}
+pair = require '../examples/spud/accounts.mamba'
+
+# Give most edge cases a small transparent icon to keep test time short.
+creator = (t) ->
+  root = mkdtempSync join(tmpdir(),'penny-creator-')
+  t.after -> rmSync root,{recursive:yes,force:yes}
+  mkdirSync join(root,'art')
+  writeFileSync join(root,'story.md'),readFileSync('examples/spud/story.md')
+  writeFileSync join(root,'penny.mamba'),data
+  writeFileSync join(root,'private.txt'),'private demo'
+  png = make PNG {width:32,height:32}
+  png.data.fill 0
+  png.data[3] = 255
+  writeFileSync join(root,coin.image),PNG.sync.write(png)
+  root
+
+# The real CLI and SDK must produce the same public identity with no
+# cap, live flag or invented issuer ownership in the TOML.
+test '001 · full SPUD story, exact wallet identity and independent artwork', ->
+  bundle = client.site 'examples/spud',coin
+  doc = parse bundle.files['.well-known/stellar.toml']
+  assert.equal doc.VERSION,'2.7.0'
+  assert.equal doc.ACCOUNTS,undefined
+  token = doc.CURRENCIES[0]
+  assert.equal token.code,'SPUD'
+  assert.equal token.issuer,pair.issuer
+  assert.equal token.status,'test'
+  assert.equal token.name,'SPUD'
+  assert.equal token.fixed_number,undefined
+  assert.equal token.image,'https://spud.example/penny/coin.png'
+  assert.equal PNG.sync.read(bundle.files['penny/coin.png']).width,960
+  page = bundle.files['index.html']
+  forEvery part in ['We had a potato.',pair.issuer,'Testnet draft','Example issuer','104 SPUD','Goat Cafe treasury','never send funds']
+    assert.ok page.includes(part),part
+  assert.doesNotMatch page,/<script|is live|fixed supply/i
+
+# Swap the artwork source, title, prose, domain and layout. Script-shaped
+# text has to stay text even if the new author pasted it into the title.
+test 'A second draft can look different and cannot inject HTML', (t) ->
+  root = creator t
+  other = Object.assign {},coin,{code:'TAB',name:'<b>&',allocation:'',site:'tabs.example'}
+  writeFileSync join(root,'story.md'),'# <b>&\n\nOne more tab.\n\n<script>unsafe()</script>'
+  bundle = client.site root,other,pair.distributor,'ink'
+  html = bundle.files['index.html']
+  assert.match html,/class="ink"/
+  assert.match html,/&lt;b&gt;&amp;/
+  assert.match html,/&lt;script&gt;/
+  assert.match html,/Undecided/
+  assert.match html,/Proposed issuer/
+  token = parse(bundle.files['.well-known/stellar.toml']).CURRENCIES[0]
+  assert.equal token.name,other.name
+  assert.equal token.image,'https://tabs.example/penny/coin.png'
+  assert.equal token.issuer,pair.distributor
+  assert.ok not html.includes('potato')
+
+# Prevent secret files, oversized uploads and ambiguous domain claims.
+test 'Reject unsafe inputs and avoid following links during reads or staging', (t) ->
+  root = creator t
+  forEvery patch in [{site:''},{site:'A.example'},{site:'a'.repeat(26)+'.example'},{story:'secret.txt'},{image:'danger.svg'}]
+    assert.throws (-> client.site(root,Object.assign({},coin,patch))),/lowercase/
+  assert.throws (-> client.site(root,coin,'bad')),/public Stellar/
+  assert.throws (-> client.site(root,coin,pair.issuer,'unknown')),/sunny/
+  symlinkSync 'private.txt',join(root,'hidden.md')
+  assert.throws (-> client.site(root,Object.assign({},coin,{story:'hidden.md'}))),/Links/
+  symlinkSync 'art',join(root,'.penny')
+  assert.throws (-> stage(root,client.site(root,coin))),/real .penny/
+  forEvery text in ['# Wrong\n\nHello\n\nWorld','# ' + coin.name + '\n\nHello','# ' + coin.name + '\n\nHello\n\nS' + 'A'.repeat(55),'x'.repeat(16385)]
+    writeFileSync join(root,'story.md'),text
+    assert.throws (-> client.site(root,coin)),/story/
+  writeFileSync join(root,'story.md'),readFileSync('examples/spud/story.md')
+  forEvery size in [16,32]
+    picture = make PNG {width:size,height:size}
+    picture.data.fill 255
+    writeFileSync join(root,coin.image),PNG.sync.write(picture)
+    assert.throws (-> client.site(root,coin)),/PNG/
+
+# Supply complete piped answers to the CLI, including EOF and cancellation.
+session = (args,answers) ->
+  input = make PassThrough()
+  out = make PassThrough()
+  input.end answers.join('\n') + '\n'
+  status = waitForIt run(args,{stdin:input,stdout:out,stderr:out,env:{}})
+  {status:status,text:String(out.read())}
+
+# Check generated directories by their contents. Repeated exports never
+# overwrite the previous one or add a file to the original website.
+test '001 · guide, CLI, existing-site export and cancellation agree', (t) ->
+  root = creator t
+  first = waitForIt session(['site',root,'--sample'],[])
+  assert.equal first.status,0,first.text
+  second = waitForIt session(['site',root],['3',pair.distributor])
+  assert.match second.text,/Merge/
+  folder = second.text.split('Local files only · ')[1].split('\n')[0]
+  assert.deepEqual readdirSync(folder).sort(),['.well-known','penny']
+  assert.deepEqual readdirSync(join(folder,'penny')),['coin.png']
+  assert.equal readFileSync(join(root,'penny.mamba'),'utf8'),data
+  assert.equal readdirSync(join(root,'.penny')).length,2
+  reply = waitForIt session([root],['5','2','','1'])
+  assert.match reply.text,/Example issuer/
+  back = waitForIt session(['site',root],['5'])
+  assert.equal back.status,0
+  quit = waitForIt session(['site',root,'--ink'],['/cancel'])
+  assert.equal quit.status,130
+  changed = waitForIt session([root],['2','3','24','5','3'])
+  assert.match changed.text,/Save the project first/
+  failed = waitForIt session(['site',root,'--verify'],['other.example'])
+  assert.match failed.text,/No request sent/
+  forEvery args in [['site',root,'--no'],['site',root,'--ink','--existing'],['site',root,root],['site','--json']]
+    bad = waitForIt session(args,[])
+    assert.equal bad.status,2
+  absent = waitForIt session(['site',join(root,'art')],[])
+  assert.equal absent.status,1
+  wrong = waitForIt session(['site',root,'--sunny'],['wrong'])
+  assert.equal wrong.status,1
+  assert.match wrong.text,/public Stellar/
+# A creator can run the command from the project root, before choosing
+# a domain. The guide must point back to the draft without staging files.
+test 'An unfinished project explains where to set the domain', (t) ->
+  root = creator t
+  writeFileSync join(root,'penny.mamba'),data.replace('spud.example','')
+  old = process.cwd()
+  attempt
+    process.chdir root
+    reply = waitForIt session(['site','--sample'],[])
+    assert.equal reply.status,1
+    assert.match reply.text,/Choose a domain/
+  regardless
+    process.chdir old
+# Cover corrupt, blank and oversized decoded assets as well as input size.
+test 'Reject unreadable and invisible wallet artwork', (t) ->
+  root = creator t
+  path = join root,coin.image
+  writeFileSync path,'invalid'
+  assert.throws (-> client.site(root,coin)),/PNG/
+  pic = make PNG {width:32,height:32}
+  pic.data.fill 0
+  writeFileSync path,PNG.sync.write(pic)
+  assert.throws (-> client.site(root,coin)),/invisible/
+  t.mock.method PNG.sync,'read', -> {data:Buffer.from([0,0,0,0,0,0,0,255])}
+  t.mock.method PNG.sync,'write', -> Buffer.alloc(2097153)
+  assert.throws (-> client.site(root,coin)),/2 MiB/

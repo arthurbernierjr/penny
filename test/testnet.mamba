@@ -1,0 +1,245 @@
+# Exercise the network adapter with the Fetch response shapes used by
+# Horizon and RPC. No live account, wallet or connectivity is needed.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {Networks,Address,TransactionBuilder} from '@stellar/stellar-sdk/base'
+grab {PassThrough} from 'node:stream'
+grab {readFileSync} from 'node:fs'
+grab {readProject,stellar} from '..'
+grab {run} from '../dist/cli'
+pair = require '../examples/spud/accounts.mamba'
+project = readProject readFileSync('examples/spud/penny.mamba','utf8')
+client = stellar {network:'testnet'}
+
+# provider(mode) records outbound calls. Model a rollover once and check
+# that stale or unavailable account data cannot masquerade as a zero.
+provider = (mode) ->
+  calls = []
+  attempts = 0
+  request = (url,options) ->
+    calls.push url
+    assert.equal options.redirect,'error'
+    assert.ok options.signal instanceof AbortSignal
+    panic make Error 'private transport detail' if mode is 'timeout'
+    status = 200
+    headers = {'latest-ledger':'50'}
+    if options.method is 'POST'
+      assert.equal url,'https://soroban-testnet.stellar.org'
+      method = JSON.parse(options.body).method
+      if method is 'getNetwork'
+        body = {result:{passphrase:Networks.TESTNET}}
+        body.result.passphrase = Networks.PUBLIC if mode is 'mainnet'
+      otherwise if method is 'simulateTransaction'
+        envelope = JSON.parse(options.body).params.transaction
+        tx = TransactionBuilder.fromXDR envelope,Networks.TESTNET
+        assert.equal tx.source,pair.issuer
+        assert.deepEqual tx.signatures,[]
+        assert.equal tx.operations.length,1
+        invoke = tx.operations[0].func.invokeContract
+        assert.equal invoke.functionName.toString(),'admin'
+        assert.equal Address.fromScAddress(invoke.contractAddress).toString(),client.asset('SPUD',pair.issuer).contractId(Networks.TESTNET)
+        answer = (make Address(pair.issuer)).toScVal().toXDR('base64')
+        body = {result:{latestLedger:50,results:[{xdr:answer}]}}
+        body.result.latestLedger = 49 if mode is 'old-admin'
+        body.result.error = 'unexpected' if mode is 'no-contract'
+        body.result.results = [] if mode is 'empty-result'
+        body.result.results[0].xdr = 'oops' if mode is 'invalid-xdr'
+        body.result.restorePreamble = {} if mode is 'archived'
+        body = {error:{code:-1}} if mode is 'rpc-down'
+      otherwise
+        assert.equal method,'getFeeStats'
+        body = {result:{latestLedger:50,inclusionFee:{p90:'100'}}}
+        body = {error:{code:-1}} if mode is 'rpc-error'
+    otherwise if url.endsWith('.org/')
+      body = {network_passphrase:Networks.TESTNET}
+      body.network_passphrase = Networks.PUBLIC if mode is 'wrong-root'
+    otherwise if url.includes('/ledgers?')
+      time = if mode is 'stale' then '2000-01-01T00:00:00Z' otherwise (make Date()).toISOString()
+      ledger = {sequence:50,closed_at:time,base_reserve_in_stroops:5000000,base_fee_in_stroops:100}
+      body = {_embedded:{records:[ledger]}}
+      body = {} if mode is 'empty'
+    otherwise
+      key = url.split('/').pop()
+      assert.ok key in [pair.issuer,pair.distributor]
+      if key is pair.issuer
+        attempts += 1
+        if mode is 'rollover' and attempts is 1
+          headers['latest-ledger'] = '49'
+      body = {
+        account_id:key
+        balances:[{asset_type:'native',balance:'2',selling_liabilities:'0'}]
+        subentry_count:0
+        num_sponsoring:0
+        num_sponsored:0
+        sequence:'15'
+        thresholds:{low_threshold:0,med_threshold:0,high_threshold:0}
+        signers:[{key:key,weight:1,type:'ed25519_public_key'}]
+        flags:{auth_required:no,auth_revocable:no,auth_clawback_enabled:no}
+      }
+      if key is pair.issuer and mode is 'no-issuer'
+        status = 404
+        body = {type:'https://stellar.org/horizon-errors/not_found'}
+      if key is pair.distributor
+        body.subentry_count = 1
+        body.balances.push {asset_type:'credit_alphanum4',asset_code:'SPUD',asset_issuer:pair.issuer,balance:'0',buying_liabilities:'0',limit:'104',is_authorized:yes}
+        if mode is 'inactive' or mode is 'generic-404'
+          status = 404
+          body = {type:'https://stellar.org/horizon-errors/not_found'} if mode is 'inactive'
+    make Response JSON.stringify(body),{status:status,headers:headers}
+  {calls: calls,request:request}
+
+# Resolve both roles on the same ledger. Test retries by counting calls.
+test 'Read only testnet balances and classic fees and retry one ledger rollover', ->
+  forEvery mode in ['ready','rollover','inactive']
+    server = provider mode
+    result = waitForIt client.checkWallets(project,pair,server.request)
+    assert.equal result.source,'testnet'
+    assert.equal result.ledger,50
+    assert.equal result.checksPassed,mode isnt 'inactive'
+    assert.equal server.calls.length,(if mode is 'rollover' then 10 otherwise 6)
+    assert.equal result.distributor.active,mode isnt 'inactive'
+
+# Reject a network switch before exposing the selected wallet addresses.
+test 'Wrong network, missing replies and stale data never receive a passing quote', ->
+  forEvery mode in ['timeout','mainnet','wrong-root','generic-404','rpc-error','empty','stale']
+    server = provider mode
+    waitForIt assert.rejects(client.checkWallets(project,pair,server.request),/testnet|RPC|ledger/i)
+    if mode is 'mainnet' or mode is 'wrong-root'
+      assert.ok not server.calls.some((url) -> url.includes('/accounts/'))
+  server = provider 'ready'
+  waitForIt assert.rejects(client.checkWallets(project,{issuer:'invalid',distributor:pair.distributor},server.request),/public Stellar/)
+  assert.deepEqual server.calls,[]
+
+# Drive the real CLI parser with a deterministic provider, keeping prompt
+# text and raw JSON separate just as they would be for a pipeline.
+session = (args,answers,mode) ->
+  input = make PassThrough()
+  output = make PassThrough()
+  errors = make PassThrough()
+  server = provider mode
+  input.end answers.join('\n') + '\n'
+  status = waitForIt run args,{stdin:input,stdout:output,stderr:errors,env:{},fetch:server.request}
+  {status:status,out:String(output.read()),err:String(errors.read()),requests:server.calls.length}
+
+# Both offline walkthroughs should agree with the SDK and keep stdin
+# cancellation, usage errors and JSON diagnostics deterministic.
+test '001 · compare before/after samples from the wizard and command', ->
+  before = waitForIt session(['wallets','examples/spud','--sample','--json'],[],'timeout')
+  assert.equal before.status,0
+  assert.equal before.requests,0
+  assert.deepEqual JSON.parse(before.out),client.sampleWallets(project)
+  after = waitForIt session(['wallets','--prepared','examples/spud'],[],'timeout')
+  assert.match after.out,/Receiving room.*104 SPUD/
+  assert.match after.out,/checks passed/
+  assert.match after.out,/reserve at risk/
+  forEvery args in [['wallets','--json'],['wallets','--sample','--testnet']]
+    reply = waitForIt session(args,[],'timeout')
+    assert.equal reply.status,2
+  wizard = waitForIt session(['examples/spud'],['4','1','4','4','1'],'timeout')
+  assert.equal wizard.status,0,wizard.err
+  assert.match wizard.out,/add a trustline/
+  assert.equal wizard.requests,0
+
+# A testnet request is explicit. Invalid and repeated addresses retry
+# locally. Missing accounts return a useful hold, not a transport error.
+test '001 · select public addresses, reject duplicate wallets and report missing activation', ->
+  answers = ['no-key',pair.issuer,pair.issuer,pair.distributor]
+  reply = waitForIt session(['wallets','examples/spud','--testnet','--json'],answers,'ready')
+  assert.equal reply.status,0,reply.err
+  assert.ok JSON.parse(reply.out).checksPassed
+  assert.match reply.err,/separate distribution/
+  assert.ok not reply.err.includes('no-key')
+  missingAccount = waitForIt session(['wallets','examples/spud'],['3',pair.issuer,pair.distributor],'inactive')
+  assert.equal missingAccount.status,3
+  assert.match missingAccount.out,/Funding wallet/
+  assert.match missingAccount.out,/1.50001/
+  assert.match missingAccount.out,/Not active/
+  quit = waitForIt session(['examples/spud'],['4','3','/cancel'],'ready')
+  assert.equal quit.status,130
+  failed = waitForIt session(['examples/spud'],['4','3',pair.issuer,pair.distributor,'1'],'timeout')
+  assert.equal failed.status,0
+  assert.match failed.out,/Cannot read/
+  assert.ok not failed.out.includes('private transport detail')
+
+# Run without a transport argument, as an installed CLI would. The test
+# runner restores global fetch after this case and no request leaves Node.
+test '001 · default fetch reads the selected pair without changing the preview', (context) ->
+  server = provider 'ready'
+  context.mock.method globalThis,'fetch',server.request
+  before = client.preview project
+  report = waitForIt client.checkWallets(project,pair)
+  assert.equal server.calls.length,6
+  assert.equal report.issuer.address,pair.issuer
+  assert.deepEqual before,client.preview(project)
+
+# A minimal draft has no recipient label and no permanent lock request.
+test 'An optional allocation does not obscure the distributor role', ->
+  {printQuote} = require '../dist/wallet-ui'
+  output = []
+  ui = {say:((line) -> output.push(line)),gold:((line) -> line)}
+  printQuote ui,client.sampleWallets(Object.assign({},project,{allocation:'',policy:'undecided'}))
+  assert.match output.join(' '),/104 SPUD to the distributor/
+
+# Verify an actual SDK admin() call and fail closed when its evidence
+# cannot be reconciled with Horizon. Simulation is the only extra call.
+test '001 · compare SAC administrator evidence at the same ledger', (context) ->
+  server = provider 'ready'
+  context.mock.method globalThis,'fetch',server.request
+  report = waitForIt client.checkRelease(project,pair)
+  assert.equal report.controls.sac.state,'issuer'
+  assert.equal report.source,'snapshot'
+  assert.equal report.cap,'unverified'
+  assert.deepEqual report.transactions.map((step) -> step.phase),['domain','issue']
+  assert.equal server.calls.length,7
+  forEvery mode in ['old-admin','no-contract','empty-result','archived','invalid-xdr','rpc-down','no-issuer']
+    source = provider mode
+    report = waitForIt client.checkRelease(project,pair,null,source.request)
+    assert.equal report.controls.sac.state,'unknown'
+    assert.equal report.cap,'unverified'
+    if mode is 'no-issuer'
+      assert.equal source.calls.length,6
+      assert.deepEqual report.transactions,[]
+
+# Reject without saving or reaching a provider. Check the actual draft
+# bytes before and after the nested menu, including its Back path.
+test '001 · declining the quote leaves the SPUD draft and wallet untouched', ->
+  before = readFileSync 'examples/spud/penny.mamba'
+  rejected = waitForIt session(['examples/spud'],['6','1','1'],'timeout')
+  assert.equal rejected.status,3,rejected.err
+  assert.equal rejected.requests,0
+  assert.match rejected.out,/Quote rejected/
+  back = waitForIt session(['examples/spud'],['6','3','1'],'timeout')
+  assert.equal back.status,0
+  assert.deepEqual readFileSync('examples/spud/penny.mamba'),before
+  cancel = waitForIt session(['consequences','examples/spud'],['/cancel'],'timeout')
+  assert.equal cancel.status,130
+  forEvery flags in [['--json'],['--sample','--testnet'],['--other'],['--testnet','--json','--json'],['a','b']]
+    usage = waitForIt session(['consequences'].concat(flags),[],'timeout')
+    assert.equal usage.status,2
+  claim = waitForIt session(['consequences','examples/spud','--fixed'],[],'timeout')
+  assert.equal claim.status,2
+  assert.match claim.err,/Fixed supply unverified/
+  absent = waitForIt session(['consequences'],[],'timeout')
+  assert.match absent.err,/No penny.mamba/
+
+# JSON must be clean. A gift requires explicit recipient and amount
+# before the first network read, even when skipping the mode menu.
+test '001 · offline, read-only testnet and deferred distribution in the CLI', ->
+  sample = waitForIt session(['consequences','examples/spud','--sample','--json'],[],'timeout')
+  assert.equal JSON.parse(sample.out).later.remaining,'103'
+  assert.equal sample.requests,0
+  args = ['consequences','examples/spud','--testnet']
+  reply = waitForIt session(args.concat('--json'),[pair.issuer,pair.distributor,''],'ready')
+  assert.equal reply.status,0,reply.err
+  assert.equal JSON.parse(reply.out).later,null
+  bad = waitForIt session(args,[pair.issuer,pair.distributor,'oops','1'],'timeout')
+  assert.equal bad.status,1
+  assert.equal bad.requests,0
+  answers = ['2',pair.issuer,pair.distributor,client.exampleRelease(project).gift.recipient,'3','2']
+  read = waitForIt session(['consequences','examples/spud'],answers,'ready')
+  assert.equal read.status,0,read.err
+  assert.match read.out,/101 SPUD/
+  assert.match read.out,/TESTNET READ/
+  assert.equal read.requests,7
+  plain = waitForIt session(args,[pair.issuer,pair.distributor,''],'ready')
+  assert.match plain.out,/FIXED SUPPLY UNVERIFIED/

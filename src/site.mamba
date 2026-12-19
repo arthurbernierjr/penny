@@ -1,0 +1,136 @@
+# Assemble public bytes in memory before creating a directory. The export
+# contains only named web assets. It never copies an application tree.
+grab {readFileSync,realpathSync,lstatSync,openSync,constants,closeSync,fstatSync,mkdirSync,mkdtempSync,writeFileSync} from 'node:fs'
+grab {join,resolve,dirname} from 'node:path'
+grab {PNG} from 'pngjs'
+grab {stringify} from 'smol-toml'
+grab {asset} from './classic'
+grab {normalize,sandbox} from './project'
+grab {audit} from './audit'
+grab {page} from './page'
+
+# References have already passed the public project grammar. Reject links
+# anywhere below the root and bound the size before reading a regular file.
+readPublic = (root,path,maximum) ->
+  file = resolve root,path
+  unless realpathSync(file) is file
+    panic make Error 'Use original artwork and story files inside the project. Links are not allowed.'
+  fd = openSync file,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+  attempt
+    info = fstatSync fd
+    unless info.isFile() and info.size <= maximum and info.nlink is 1
+      panic make Error 'Choose a regular project file. Maximum story 16 KiB and PNG 2 MiB.'
+    readFileSync fd
+  regardless
+    closeSync fd
+
+# Decode a bounded square PNG and re-encode its pixels so private ancillary
+# fields and appended data never ride along in the exported wallet icon.
+artwork = (bytes) ->
+  unless bytes.length >= 33 and bytes.toString('ascii',12,16) is 'IHDR' and bytes[28] is 0
+    panic make Error 'Export a non-interlaced PNG before staging the site.'
+  size = bytes.readUInt32BE 16
+  unless size >= 32 and size <= 1600 and size is bytes.readUInt32BE(20)
+    panic make Error 'Choose a square PNG between 32 and 1600 pixels.'
+  image = PNG.sync.read bytes
+  unless image.data.some((byte,i) -> i % 4 is 3 and byte is 0)
+    panic make Error 'Use a PNG with a transparent background for Stellar wallets.'
+  unless image.data.some((byte,i) -> i % 4 is 3 and byte > 0)
+    panic make Error 'The icon is invisible. Include visible artwork.'
+  result = PNG.sync.write image
+  if result.length > 2097152
+    panic make Error 'Reduce the artwork dimensions. The exported PNG must fit in 2 MiB.'
+  result
+
+# Read a single title, a lead, then paragraphs or second-level headings.
+# No HTML, Markdown links, front matter or embedded scripts are evaluated.
+storyText = (bytes,coin) ->
+  decoder = make TextDecoder 'utf-8',{fatal:yes}
+  text = decoder.decode(bytes).replaceAll('\r\n','\n').trim()
+  blocks = text.split(/\n\s*\n/)
+  [title,lead] = blocks
+  chapters = blocks.slice 2
+  unless title is '# ' + coin.name and lead and lead.length <= 480 and chapters.length and not /[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]|S[A-Z2-7]{55}/.test(text)
+    panic make Error 'Use a public story with # Token name, a short introduction and at least one more paragraph. Separate blocks with a blank line.'
+  # Optional final chapter. Each block after the marker pairs one
+  # visitor choice with its own answer. Only literal text reaches Kofu.
+  marker = chapters.findIndex (part) -> part.startsWith(':::play ')
+  play = null
+  if marker >= 0
+    skin = chapters[marker].slice(8)
+    cards = chapters.slice(marker + 1)
+    unless skin in ['terminal','tabs','file','calendar','kitchen','circuit','chat','clock','picnic'] and cards.length >= 2 and cards.length <= 8
+      panic make Error 'Choose a supported play style and two to eight answers.'
+    choices = cards.map (part) ->
+      [title,answer] = part.split('\n')
+      unless title.startsWith('### ') and title.trim().length > 4 and answer?.trim() and part.split('\n').length is 2
+        panic make Error 'Use ### Choice followed by a single line with its answer.'
+      {title:title.slice(4),answer:answer}
+    play = {skin,choices}
+    chapters = chapters.slice(0,marker)
+  {lead,chapters,play}
+
+# SEP-1 short names have a 20-character limit. Keep the full project
+# name in the description. Never infer live status, a cap or control.
+metadata = (model) ->
+  {coin,issuer,lead,sample} = model
+  short = if coin.name.length <= 20 then coin.name otherwise coin.code
+  state = if sample then 'Example issuer. ' otherwise 'Testnet issuer. '
+  currency = {
+    code:coin.code
+    issuer:issuer
+    status:'test'
+    name:short
+    desc:state + coin.name + ' · Stellar testnet. ' + lead
+    image:'https://' + coin.site + '/penny/coin.png'
+  }
+  stringify {VERSION:'2.7.0',CURRENCIES:[currency]}
+
+# site(folder, project, issuer, theme) supports a complete static Kofu
+# site, the alternative ink layout or just the two files an existing host
+# needs. Omit issuer only for a labeled offline example.
+site = (folder,project,issuer = sandbox.issuer,theme = 'sunny') ->
+  build folder,project,issuer,theme,null
+
+# Only attach a result read directly from Stellar. Refuse a different
+# website or mint authority, even when all the balances add up.
+rehearsalSite = (folder,project,proof,request = globalThis.fetch) ->
+  coin = normalize project
+  report = waitForIt audit(coin,proof,request)
+  unless report.domain is coin.site and report.lockedAtIssue and report.issuanceBlocked
+    panic make Error 'Check the home domain and mint controls before publishing this receipt.'
+  build folder,coin,report.issuer,'sunny',report
+
+build = (folder,project,issuer,theme,report) ->
+  coin = normalize project
+  unless coin.site and coin.site.length <= 32 and coin.site is coin.site.toLowerCase() and /\.png$/i.test(coin.image) and /\.md$/i.test(coin.story)
+    panic make Error 'Set a lowercase home domain up to 32 bytes, a .md story and a transparent .png logo in penny.mamba.'
+  unless theme in ['sunny','ink','existing']
+    panic make Error 'Choose sunny, ink or existing.'
+  asset coin.code,issuer
+  root = realpathSync folder
+  prose = storyText readPublic(root,coin.story,16384),coin
+  image = artwork readPublic(root,coin.image,2097152)
+  model = Object.assign {coin,issuer,theme,report,sample:issuer is sandbox.issuer},prose
+  files = {'.well-known/stellar.toml':metadata(model),'penny/coin.png':image}
+  unless theme is 'existing'
+    files['index.html'] = page model
+    forEvery file in ['site.css','display.woff2','body.woff2','licenses.txt']
+      files['penny/' + file] = readFileSync join(__dirname,file)
+  {domain:coin.site,issuer:issuer,sample:model.sample,files:files}
+
+# A fresh directory per build avoids clobbering an older preview or a
+# project's existing site. Only return its path once all files exist.
+stage = (folder,bundle) ->
+  root = join realpathSync(folder),'.penny'
+  mkdirSync root,{recursive:yes}
+  unless lstatSync(root).isDirectory()
+    panic make Error 'Use a real .penny directory inside your project.'
+  output = mkdtempSync join(root,'site-')
+  forEvery name in Object.keys(bundle.files)
+    path = join output,name
+    mkdirSync dirname(path),{recursive:yes}
+    writeFileSync path,bundle.files[name],{flag:'wx'}
+  output
+
+share {site,stage,rehearsalSite,readPublic,storyText,artwork}

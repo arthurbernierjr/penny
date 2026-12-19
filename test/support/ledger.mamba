@@ -1,0 +1,127 @@
+# An isolated SPUD ledger. Random wallet keys exist only in the test
+# process. The simulated RPC accepts no arbitrary URL or broadcast.
+grab {Networks,TransactionBuilder,Keypair,Address} from '@stellar/stellar-sdk/base'
+grab {readFileSync,cpSync} from 'node:fs'
+grab {join} from 'node:path'
+grab {readProject,stellar} from '../..'
+grab {history} from '../../dist/journal'
+grab {PassThrough} from 'node:stream'
+grab {run} from '../../dist/cli'
+client = stellar {network:'testnet'}
+
+# The same pair can drive issuer or distributor operations. Build the
+# real public metadata once the caller selects the limited-edition draft.
+ledger = (folder) ->
+  cpSync 'examples/spud',folder,{recursive:yes}
+  issuer = Keypair.random()
+  treasury = Keypair.random()
+  pair = {issuer:issuer.publicKey(),distributor:treasury.publicKey()}
+  coin = readProject readFileSync(join(folder,'penny.mamba'),'utf8')
+  publicFiles = client.site(folder,coin,pair.issuer,'existing').files
+  state = {pair:pair,coin:coin,sends:0,signs:0,reads:0,issuer:issuer,treasury:treasury,seq:'10',domain:coin.site,ready:yes,fee:'100',network:Networks.TESTNET,status:'SUCCESS',queue:'PENDING',folder:folder}
+  # Return Horizon rows just as if the setup and domain steps had
+  # completed, unless a test deliberately needs those steps first.
+  row = (key) ->
+    body = {
+      account_id:key
+      balances:[{asset_type:'native',balance:'2',selling_liabilities:'0'}]
+      sequence:state.seq
+      flags:{auth_required:no,auth_revocable:no,auth_clawback_enabled:no}
+      thresholds:{low_threshold:1,med_threshold:1,high_threshold:1}
+      signers:[{type:'ed25519_public_key',key:key,weight:1}]
+      subentry_count:0
+      num_sponsoring:0
+      num_sponsored:0
+    }
+    if key is pair.issuer
+      state.reads += 1
+      body.home_domain = if state.wrongDomain and state.reads > 1 then 'other.example' otherwise state.domain
+    otherwise if state.ready
+      body.subentry_count = 1
+      body.balances.push {asset_type:'credit_alphanum4',asset_code:'SPUD',asset_issuer:pair.issuer,balance:'0',limit:'104',is_authorized:yes,buying_liabilities:'0'}
+    body
+  # Simulate the network boundary after the request is durably visible.
+  reply = (method,params) ->
+    if method is 'getNetwork'
+      return {passphrase:state.network}
+    if method is 'getFeeStats'
+      return {latestLedger:50,inclusionFee:{p90:state.fee}}
+    if method is 'simulateTransaction'
+      admin = if state.delegated then pair.distributor otherwise pair.issuer
+      return {latestLedger:50,results:[{xdr:(make Address(admin)).toScVal().toXDR('base64')}]}
+    if method is 'sendTransaction'
+      state.sends += 1
+      state.body = params.transaction
+      state.persisted = history(folder).last
+      tx = TransactionBuilder.fromXDR state.body,Networks.TESTNET
+      state.hash = Buffer.from(tx.hash()).toString('hex')
+      if state.disconnect
+        state.disconnect state
+      return {status:state.queue,hash:state.hash}
+    if method is 'getTransaction'
+      state.lookup = params.hash
+      panic make Error 'private transport detail' if state.drop
+      return {status:state.status,ledger:51,txHash:state.hash,envelopeXdr:state.body}
+    panic make Error 'Unexpected RPC method'
+  state.request = (url,opts) ->
+    if url is 'https://soroban-testnet.stellar.org'
+      {method,params} = JSON.parse opts.body
+      if state.broken and method is 'getTransaction'
+        return make Response '{}',{status:500}
+      data = {result:reply(method,params)}
+    otherwise if url is 'https://spud.example/.well-known/stellar.toml'
+      return make Response publicFiles['.well-known/stellar.toml'],{headers:{'content-type':'text/plain','access-control-allow-origin':'*'}}
+    otherwise if url is 'https://spud.example/penny/coin.png'
+      return make Response publicFiles['penny/coin.png'],{headers:{'content-type':'image/png'}}
+    otherwise if url is 'https://horizon-testnet.stellar.org/'
+      data = {network_passphrase:Networks.TESTNET}
+    otherwise if url.includes('/ledgers?')
+      info = {sequence:50,closed_at:(make Date()).toISOString(),base_reserve_in_stroops:5000000,base_fee_in_stroops:100}
+      data = {_embedded:{records:[info]}}
+    otherwise
+      data = row url.split('/').pop()
+      if state.distribute
+        line = data.balances[1]
+        line.selling_liabilities = '0'
+        if data.account_id is pair.distributor
+          line.balance = '104'
+          line.selling_liabilities = state.offered or '0'
+          data.balances[0].balance = '1.5' if state.short
+        otherwise
+          line.limit = '1'
+          line.is_authorized = not state.denied
+          line.buying_liabilities = state.buying or '0'
+    make Response JSON.stringify(data),{headers:{'latest-ledger':'50'}}
+  state.sign = (entry) ->
+    state.signs += 1
+    tx = TransactionBuilder.fromXDR entry.xdr,Networks.TESTNET
+    tx.sign (if tx.source is pair.issuer then issuer otherwise treasury)
+    tx.toXDR()
+  state.adapter = {review:((entry) -> entry.digest),sign:state.sign,submit:((entry) -> entry.digest)}
+  state
+
+# Drive the actual prompts and feed a freshly signed reply only when
+# Penny displays the reserved envelope. No fixture calls the Internet.
+terminalRun = (state,command,answers) ->
+  input = make PassThrough()
+  output = make PassThrough()
+  errors = make PassThrough()
+  input.isTTY = yes
+  output.isTTY = yes
+  output.columns = 120
+  input.setRawMode = -> null
+  text = ''
+  output.on 'data',(chunk) ->
+    text += String(chunk)
+    if String(chunk).includes('Paste only the signed transaction')
+      state.reply = state.sign(history(state.folder,command[0] is 'gift').last)
+      setImmediate -> input.write(state.reply + (if state.paste then '\r2\r' otherwise '\r'))
+    match = /Type (SEND TESTNET [0-9]{6}) to submit/.exec(String(chunk))
+    if match and not state.answered
+      state.answered = yes
+      setImmediate -> input.write((state.confirmation or match[1]) + '\r')
+  setImmediate -> input.write(answers.join('\r') + '\r') if answers.length
+  status = waitForIt run(command,{stdin:input,stdout:output,stderr:errors,env:{},fetch:state.request})
+  {status:status,text:text,err:String(errors.read())}
+
+share {ledger,terminalRun}

@@ -1,0 +1,50 @@
+# Convert public decimal text to unsigned integer strings and back without
+# ever passing a token amount through a JavaScript Number. Precision belongs
+# to the specific asset. The caller must supply it even on EVM networks.
+ceilings = Object.freeze {
+  spl: (BigInt(2) ** BigInt(64)) - BigInt(1)
+  erc20: (BigInt(2) ** BigInt(256)) - BigInt(1)
+}
+
+# checkFormat(2, 'spl') validates the decimal position and wire format.
+# Both protocols use a byte for the scale. Upper bounds differ by family.
+checkFormat = (decimals,format) ->
+  unless Number.isInteger(decimals) and decimals >= 0 and decimals <= 255
+    panic make RangeError 'Decimals must be an integer from 0 through 255.'
+  unless typeof format is 'string' and Object.hasOwn(ceilings,format)
+    panic make TypeError 'Choose spl or erc20 explicitly.'
+  ceilings[format]
+
+# bound('10400', ceiling) returns canonical text. Even if the display
+# amount looks small, multiplying by its scale can overflow the chain.
+bound = (digits,limit) ->
+  value = BigInt digits
+  panic make RangeError 'Amount exceeds the selected unsigned integer range.' if value > limit
+  String value
+
+# toBaseUnits('1.05', 2, 'spl') yields '105'. Require ordinary unsigned
+# decimal text. Refuse excess places even when the last digit is zero.
+toBaseUnits = (amount,decimals,format) ->
+  limit = checkFormat decimals,format
+  unless typeof amount is 'string' and amount.length <= 334 and /^(0|[1-9][0-9]*)([.][0-9]+)?$/.test(amount)
+    panic make TypeError 'Use decimal text such as "104.05" without spaces, signs or leading zeroes.'
+  parts = amount.split '.'
+  fraction = parts[1] orElse ''
+  if fraction.length > decimals
+    panic make RangeError 'Too many fractional digits. Penny never rounds a claim.'
+  bound parts[0] + fraction.padEnd(decimals,'0'),limit
+
+# fromBaseUnits('105', 2, 'spl') yields '1.05'. Left padding protects a
+# balance below one whole token. Only insignificant fractional zeros drop.
+fromBaseUnits = (raw,decimals,format) ->
+  limit = checkFormat decimals,format
+  unless typeof raw is 'string' and raw.length <= 78 and /^(0|[1-9][0-9]*)$/.test(raw)
+    panic make TypeError 'Use a canonical unsigned integer string for base units.'
+  digits = bound raw,limit
+  return digits if decimals is 0
+  padded = digits.padStart decimals + 1,'0'
+  tail = padded.slice(-decimals).replace /0+$/,''
+  head = padded.slice 0,-decimals
+  if tail then head + '.' + tail otherwise head
+
+share {toBaseUnits,fromBaseUnits}

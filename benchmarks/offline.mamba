@@ -1,0 +1,280 @@
+# Offline SPUD benchmarks. Time local work only. The direct SDK path uses
+# already valid inputs and returns the same envelope and transaction hash.
+# The extra work in Penny buys input checks and a reusable review contract.
+grab {performance} from 'node:perf_hooks'
+grab {resolve} from 'node:path'
+grab assert from 'node:assert/strict'
+grab {stellar,seriesReport} from '..'
+grab {page} from '../dist/page'
+grab {verifySigned} from '../dist/settlement'
+grab {Keypair,Networks,TransactionBuilder,Account,Asset,Operation} from '@stellar/stellar-sdk/base'
+grab {readProject} from '..'
+grab {readFileSync} from 'node:fs'
+text = readFileSync 'examples/spud/penny.mamba','utf8'
+project = readProject text
+coin = {name:project.name,code:project.code,issue:project.issue}
+accounts = require '../examples/spud/accounts.mamba'
+client = stellar {network:'testnet'}
+draft = client.plan coin,accounts
+
+# Build the same one-operation envelope without Penny. Do not reuse the
+# Account object because each build increments its sequence number.
+direct = ->
+  source = make Account accounts.issuer,accounts.sequence
+  token = make Asset coin.code,accounts.issuer
+  op = Operation.payment {asset:token,destination:accounts.distributor,amount:coin.issue}
+  builder = make TransactionBuilder source,{networkPassphrase:Networks.TESTNET,fee:'100',timebounds:{minTime:0,maxTime:1}}
+  tx = builder.addOperation(op).build()
+  {network:'testnet',xdr:tx.toXDR(),digest:Buffer.from(tx.hash()).toString('hex')}
+
+# Consume every result and reject a changed checksum before reporting rates.
+batch = (task) ->
+  sum = 0
+  forEvery i in [0...task.count]
+    sum += task.work(i)
+  sum
+
+# Add one timed path. Warm up independently and record a deterministic
+# checksum for all measured samples. Rates are reported as operations/s.
+fixture = (name,count,work) ->
+  task = {name:name,count:count,work:work,samples:[]}
+  task.expected = batch task
+  task
+
+amounts = ['104','0.0000001','900719925.4740993','922337203685.4775807']
+assert.deepEqual direct(),draft
+assert.equal client.review(draft,coin,accounts).raw,'1040000000'
+assert.equal client.sampleWallets(project).estimatedFeesXlm,'0.00004'
+assert.ok client.sampleWallets(project,yes).checksPassed
+# Keep a render-only path separate from I/O and PNG processing. Require
+# byte equality with the complete export before measuring either workload.
+story = readFileSync('examples/spud/story.md','utf8').trim().split(/\n\s*\n/)
+model = {coin:project,issuer:accounts.issuer,sample:yes,theme:'sunny',lead:story[1],chapters:story.slice(2)}
+bundle = client.site 'examples/spud',project
+assert.equal page(model),bundle.files['index.html']
+assert.ok bundle.files['.well-known/stellar.toml'].includes(accounts.issuer)
+# A release and its independent review each cover four envelopes. Keep
+# those separate from the one-payment comparison against the raw SDK.
+{pair,snapshot,gift} = client.exampleRelease project
+release = client.previewRelease project,pair,snapshot,gift
+assert.deepEqual release.transactions.map((step) -> step.phase),['setup','domain','issue','later']
+assert.deepEqual client.reviewRelease(release,project,pair,snapshot,gift),release
+# Verify genuine testnet signatures on an expired issue and lock.
+# The ephemeral signer exists only during this offline measurement.
+key = Keypair.random()
+signingInputs = client.exampleRelease project
+signingInputs.snapshot.issuer.account_id = key.publicKey()
+signingInputs.snapshot.issuer.signers[0].key = key.publicKey()
+walletsForSignature = {issuer:key.publicKey(),distributor:pair.distributor}
+signingInputs.snapshot.sac = null
+step = client.previewRelease(project,walletsForSignature,signingInputs.snapshot).transactions[2]
+step.passphrase = Networks.TESTNET
+tx = TransactionBuilder.fromXDR step.xdr,Networks.TESTNET
+tx.sign key
+signed = tx.toXDR()
+assert.ok verifySigned(step,signed)
+# Both public-network constructions use an intentionally expired SPUD
+# intent here. No provider calls, signing or submission are timed.
+wire = require '../dist/public-wire'
+intent = {issuer:pair.issuer,distributor:pair.distributor,code:'SPUD',issue:'104',current:'11',rate:'100',expires:1,policy:'limited-edition'}
+wireCheck = -> wire.inspect(wire.construct(intent),intent)
+assert.match wireCheck(),/^[a-f0-9]{64}$/
+# Check a deliberately expired envelope with a disposable, unfunded
+# issuer. This measures the wallet response verifier without a transport.
+{checkEnvelope} = require '../dist/public-proof'
+expired = Object.assign {},intent,{issuer:key.publicKey()}
+body = wire.construct expired
+entry = {intent:expired,digest:wire.inspect(body,expired)}
+envelope = TransactionBuilder.fromXDR body,Networks.PUBLIC
+envelope.sign key
+encoded = envelope.toXDR()
+assert.ok checkEnvelope(entry,encoded)
+# Measure one full local scan, including the actual ten PNGs and stories.
+# Keep this disk workload separate from the prepared receipt benchmarks.
+seriesScan = ->
+  result = seriesReport 'examples'
+  assert.deepEqual [result.drafts,result.held,result.archived,result.open],[10,0,0,94]
+  result.rows.length
+tasks = [
+  fixture('Offline series scan (10 drafts)',1,seriesScan)
+  fixture('Public wallet reply + exact issue check',120,-> Number(checkEnvelope(entry,encoded)))
+  fixture('Public issue + independent XDR check',400,(i) -> wireCheck().charCodeAt(i % 64))
+  fixture('Amount round trips',100000,(i) -> client.fromBaseUnits(client.toBaseUnits(amounts[i % 4])).length)
+  fixture('Direct SDK build + hash',1500,(i) -> direct().digest.charCodeAt(i % 64))
+  fixture('Penny plan + hash',1500,(i) -> client.plan(coin,accounts).digest.charCodeAt(i % 64))
+  fixture('Parse public project',5000,(i) -> readProject(text).name.length)
+  fixture('Read + full SDK preview',600,(i) -> client.preview(readProject(text)).payment.raw.length)
+  fixture('Penny rebuild + compare + decode',1000,(i) -> client.review(draft,coin,accounts).raw.length)
+  fixture('SPUD wallet check + quote',2500,(i) -> client.sampleWallets(project,i % 2 is 0).operationCount)
+  fixture('Kofu SPUD HTML render',500,(i) -> page(model).length)
+  fixture('Wallet signature + exact body',150,(i) -> Number(verifySigned(step,signed)))
+  fixture('Complete site + PNG + TOML',2,(i) -> client.site('examples/spud',project).files['penny/coin.png'].length)
+]
+# Test the nine draft projects as one rotating workload. Keep image I/O
+# outside the timed loop. Both clients receive the same prepared inputs.
+{episodes} = require '../scripts/episodes.mamba'
+cases = episodes.map (slug) ->
+  draftCoin = readProject readFileSync('examples/' + slug + '/penny.mamba','utf8')
+  inputs = client.exampleRelease draftCoin
+  report = client.previewRelease draftCoin,inputs.pair,inputs.snapshot,inputs.gift
+  {draftCoin,inputs,report}
+# Run the whole receipt through identical callbacks for each build.
+# Prepare every input and check full report equality outside timing.
+assert.equal cases.length,9
+spud = {draftCoin:project,inputs:{pair,snapshot,gift},report:release}
+versions = [{label:'Penny',sdk:client}]
+groups = []
+addGroup = (label,rows,count) ->
+  assert.equal count % rows.length,0
+  previews = []
+  reviews = []
+  forEvery version in versions
+    do (version) ->
+      sdk = version.sdk
+      forEvery item in rows
+        {draftCoin,inputs,report} = item
+        assert.deepEqual sdk.previewRelease(draftCoin,inputs.pair,inputs.snapshot,inputs.gift),report
+        assert.deepEqual sdk.reviewRelease(report,draftCoin,inputs.pair,inputs.snapshot,inputs.gift),report
+      previews.push fixture(version.label,count,(i) ->
+        {draftCoin,inputs} = rows[i % rows.length]
+        result = sdk.previewRelease draftCoin,inputs.pair,inputs.snapshot,inputs.gift
+        result.transactions.at(-1).digest.charCodeAt(i % 64)
+      )
+      reviews.push fixture(version.label,count,(i) ->
+        {draftCoin,inputs,report} = rows[i % rows.length]
+        result = sdk.reviewRelease report,draftCoin,inputs.pair,inputs.snapshot,inputs.gift
+        result.transactions.at(-1).digest.charCodeAt(i % 64)
+      )
+  groups.push {name:label + ' preview',items:previews},{name:label + ' verification',items:reviews}
+
+# Optional comparison with a trusted, already-built checkout. Run both
+# versions in the same process and sample rotation. Precompute input texts
+# so the varied benchmarks time the two conversions and the plan itself.
+if process.argv[2] is '--compare'
+  assert.ok process.argv[3],'Pass a trusted prior Penny checkout after --compare.'
+  prior = require(resolve(process.argv[3],'dist','index.js')).stellar({network:'testnet'})
+  assert.deepEqual prior.plan(coin,accounts),draft
+  changes = []
+  forEvery n in [1..512]
+    raw = String(BigInt(n) * BigInt('17592186044417'))
+    value = client.fromBaseUnits raw
+    assert.equal prior.fromBaseUnits(raw),value
+    assert.equal prior.toBaseUnits(value),raw
+    assert.equal client.toBaseUnits(value),raw
+    spec = Object.assign {},coin,{issue:value}
+    wallets = Object.assign {},accounts,{sequence:String(n)}
+    assert.deepEqual client.plan(spec,wallets),prior.plan(spec,wallets)
+    changes.push {spec,wallets}
+  tasks.push fixture('Prior amount round trips',100000,(i) -> prior.fromBaseUnits(prior.toBaseUnits(amounts[i % 4])).length)
+  tasks.push fixture('Prior plan + hash',1500,(i) -> prior.plan(coin,accounts).digest.charCodeAt(i % 64))
+  # Use the very same callbacks for both versions on the variable inputs.
+  addVaried = (sdk,label) ->
+    tasks.push fixture(label + ' varied amounts',100000,(i) -> sdk.fromBaseUnits(sdk.toBaseUnits(changes[i % 512].spec.issue)).length)
+    tasks.push fixture(label + ' varied plans',1500,(i) ->
+      item = changes[i % 512]
+      sdk.plan(item.spec,item.wallets).digest.charCodeAt(i % 64)
+    )
+  if prior.previewRelease
+    versions.push {label:'Prior',sdk:prior}
+    if process.argv[4] is '--control'
+      assert.ok process.argv[5],'Pass a second trusted build after --control.'
+      control = require(resolve(process.argv[5],'dist','index.js')).stellar({network:'testnet'})
+      versions.push {label:'Control',sdk:control}
+    priorPage = require(resolve(process.argv[3],'dist','page.js')).page
+    assert.equal priorPage(model),page(model)
+    tasks.push fixture('Prior Kofu SPUD HTML render',500,(i) -> priorPage(model).length)
+    assert.deepEqual prior.previewRelease(project,pair,snapshot,gift),release
+    # Mix four- and five-step releases. Keep all inputs and reference
+    # reports outside timing, then require equality before measuring.
+    scenarios = []
+    forEvery n in [0...48]
+      draftCoin = Object.assign {},project,{issue:String(104 + n)}
+      state = structuredClone snapshot
+      state.issuer.sequence = String(10 + n)
+      state.distributor.sequence = String(1000 + n)
+      state.issuer.flags.auth_required = n % 2 is 1
+      state.stats.inclusionFee.p90 = String(100 + n)
+      transfer = {recipient:gift.recipient,amount:String(1 + n)}
+      report = prior.previewRelease draftCoin,pair,state,transfer
+      assert.deepEqual client.previewRelease(draftCoin,pair,state,transfer),report
+      assert.deepEqual client.reviewRelease(report,draftCoin,pair,state,transfer),report
+      scenarios.push {draftCoin,inputs:{pair:pair,snapshot:state,gift:transfer},report:report}
+    addGroup 'Varied SPUD',scenarios,192
+  addVaried prior,'Prior'
+  addVaried client,'Penny'
+
+addGroup 'SPUD',[spud],200
+addGroup '002-010',cases,216
+addGroup '001-010',[spud].concat(cases),240
+console.log 'Penny • offline • ' + process.version + ' • ' + process.platform + '/' + process.arch
+
+# Record elapsed time before any assertions. An even median averages
+# the middle two observations without discarding the original order.
+measure = (task) ->
+  start = performance.now()
+  sum = batch task
+  elapsed = performance.now() - start
+  assert.equal sum,task.expected
+  task.samples.push elapsed
+median = (samples) ->
+  ordered = samples.slice().sort (a,b) -> a - b
+  middle = Math.floor(ordered.length / 2)
+  if ordered.length % 2 then ordered[middle] otherwise (ordered[middle - 1] + ordered[middle]) / 2
+rate = (task) -> Math.round(task.count * 1000 / median(task.samples))
+
+# Alternate the direction as well as the starting build. With a third
+# control this covers all six orders three times. Every version runs
+# equally often in each position with all versions grouped by workload.
+orders = if versions.length is 3 then [[0,1,2],[2,1,0],[1,2,0],[0,2,1],[2,0,1],[1,0,2]] otherwise [[0,1],[1,0]]
+if versions.length is 1
+  orders = [[0]]
+forEvery group in groups
+  forEvery item in group.items
+    assert.equal item.expected,group.items[0].expected
+    assert.equal batch(item),item.expected
+forEvery round in [0...18]
+  forEvery offset in [0...groups.length]
+    group = groups[(round + offset) % groups.length]
+    forEvery slot in orders[round % orders.length]
+      measure group.items[slot]
+forEvery group in groups
+  forEvery item in group.items
+    first = item.samples.filter (ms,n) -> group.items[orders[n % orders.length][0]] is item
+    front = Math.round(item.count * 1000 / median(first))
+    console.log item.name + ' ' + group.name + ' · ' + rate(item) + '/s · median of 18 · ' + item.count + ' per batch · first ' + front + '/s'
+  if versions.length > 1
+    [updated,baseline] = group.items
+    changesByRound = baseline.samples.map (ms,n) -> 100 * (ms / updated.samples[n] - 1)
+    wins = changesByRound.filter (change) -> change > 0
+    console.log group.name + ' · paired median ' + median(changesByRound).toFixed(2) + '% · faster ' + wins.length + '/18'
+
+# Reverse each rotation for the remaining non-release workloads.
+forEvery round in [0...10]
+  forEvery offset in [0...tasks.length]
+    index = if round % 2 then tasks.length - 1 - offset otherwise offset
+    measure tasks[(Math.floor(round / 2) + index) % tasks.length]
+forEvery task in tasks
+  if task.count is 1
+    console.log task.name + ' · ' + median(task.samples).toFixed(1) + ' ms per scan · median of 10'
+    continue
+  console.log task.name + ' · ' + rate(task) + '/s · median of 10 · ' + task.count + ' per batch'
+
+# Replay public SPUD evidence with real JSON and XDR decoding. Time
+# serial reads separately from the synchronous planner and exclude WAN.
+replay = require '../test/support/replay.mamba'
+auditBatch = ->
+  request = replay.provider replay.fixture
+  proof = require '../examples/spud/testnet.json'
+  samples = []
+  forEvery n in [0..9]
+    start = performance.now()
+    forEvery i in [1..150]
+      result = waitForIt client.audit(project,proof,request)
+      assert.equal result.issuanceBlocked,yes
+      assert.equal result.outstanding,'104'
+      assert.equal result.recipientBalance,'1'
+      assert.equal result.treasuryBalance,'103'
+    samples.push(performance.now() - start) if n > 0
+  samples.sort (a,b) -> a - b
+  console.log 'SPUD evidence replay · ' + Math.round(150000 / samples[4]) + '/s · median of 9 · 150 per batch'
+auditBatch()

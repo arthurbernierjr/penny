@@ -1,0 +1,88 @@
+# Project 001 · separate consent for a single gift from a confirmed issue.
+# The simulated recipient accepts one SPUD from exactly this issuer.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {mkdtempSync,rmSync,writeFileSync,readFileSync} from 'node:fs'
+grab {join} from 'node:path'
+grab {tmpdir} from 'node:os'
+grab {Keypair} from '@stellar/stellar-sdk/base'
+grab {stellar} from '..'
+grab {ledger,terminalRun} from './support/ledger.mamba'
+grab {history,record,checksum} from '../dist/journal'
+client = stellar {network:'testnet'}
+
+# Each scenario starts with a new real signature over the test fixture.
+setup = (t) ->
+  dir = mkdtempSync join(tmpdir(),'spud-gift-')
+  t.after -> rmSync dir,{recursive:yes,force:yes}
+  s = ledger dir
+  s.guest = Keypair.random().publicKey()
+  s.issue = waitForIt client.signNext(dir,s.pair,s.adapter,s.request)
+  s.distribute = yes
+  s
+
+# A held gift cannot consume a second signature, close another launch,
+# or return the wrong receipt after another terminal takes over.
+test '001 · separate approval, gift recovery and the original issue receipt coexist', (t) ->
+  s = waitForIt setup(t)
+  s.status = 'NOT_FOUND'
+  result = waitForIt terminalRun(s,['gift',s.folder,'--testnet'],[s.guest,'1','2'])
+  assert.match result.text,/recover-gift/
+  assert.equal s.signs,2
+  assert.equal s.sends,2
+  request = history(s.folder,yes).last
+  waitForIt assert.rejects(client.give(s.folder,s.guest,'0.99',s.adapter,s.request),/different gift/)
+  waitForIt assert.rejects(client.give(s.folder,Keypair.random().publicKey(),'1',s.adapter,s.request),/different gift/)
+  assert.equal request.issueDigest,s.issue.digest
+  assert.equal request.distributor,s.pair.distributor
+  assert.equal request.source,s.pair.distributor
+  assert.equal request.operations[0].amount,'1.0000000'
+  assert.equal request.operations[0].destination,s.guest
+  assert.deepEqual (waitForIt client.recover(s.folder)),s.issue
+  s.status = 'SUCCESS'
+  resolved = waitForIt terminalRun(s,['recover-gift',s.folder],[])
+  assert.equal resolved.status,0,resolved.text
+  assert.ok resolved.text.includes(request.digest)
+  t.mock.method globalThis,'fetch',s.request
+  assert.equal (waitForIt client.give(s.folder,s.guest,'1',s.adapter)).digest,request.digest
+  assert.equal (waitForIt terminalRun(s,['gift',s.folder,'--testnet'],[])).status,0
+  assert.equal s.sends,2
+  assert.equal s.signs,2
+
+# Every rejection must precede wallet handoff and leave the slot empty.
+test '001 · a gift checks both liability directions, XLM, authorization and draft identity', (t) ->
+  s = waitForIt setup(t)
+  give = (quantity) -> client.give(s.folder,s.guest,quantity,s.adapter,s.request)
+  waitForIt assert.rejects(give('105'),/exceeds/)
+  s.denied = yes
+  waitForIt assert.rejects(give('1'),/authorized trustline/)
+  s.denied = no
+  s.buying = '0.1'
+  waitForIt assert.rejects(give('1'),/receiving room/)
+  s.buying = '0'
+  s.offered = '104'
+  waitForIt assert.rejects(give('1'),/spendable/)
+  s.short = yes
+  waitForIt assert.rejects(give('1'),/XLM/)
+  path = join s.folder,'penny.mamba'
+  writeFileSync path,readFileSync(path,'utf8').replace('104','102')
+  waitForIt assert.rejects(give('1'),/original issue/)
+  assert.equal s.signs,1
+  assert.equal history(s.folder,yes).last,null
+  record history(s.folder,yes).root,'1.request',{network:'testnet',previous:checksum(null),issueDigest:'other',phase:'gift'}
+  waitForIt assert.rejects(give('1'),/another issue/)
+  waitForIt assert.rejects(client.give(history(s.folder).root,s.guest,'1',s.adapter,s.request),/confirmed issue/)
+
+# A submission acknowledgement is not a ledger receipt. Even a valid
+# destination must never trigger the next wallet prompt during that gap.
+test '001 · hold a gift until the original issue is confirmed', (t) ->
+  dir = mkdtempSync join(tmpdir(),'spud-pending-')
+  t.after -> rmSync dir,{recursive:yes,force:yes}
+  s = ledger dir
+  s.status = 'NOT_FOUND'
+  result = waitForIt client.signNext(dir,s.pair,s.adapter,s.request)
+  assert.equal result.status,'held'
+  waitForIt assert.rejects(client.give(dir,Keypair.random().publicKey(),'1',s.adapter,s.request),/confirmed issue/)
+  assert.equal s.signs,1
+  assert.equal s.sends,1
+  assert.equal history(dir,yes).last,null

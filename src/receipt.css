@@ -1,0 +1,64 @@
+/* Local rehearsal sheet. Let full addresses and hashes wrap on phones. */
+@font-face{font-family:Fraunces;src:url(display.woff2) format('woff2');font-weight:100 900;font-display:swap}
+@font-face{font-family:DM;src:url(body.woff2) format('woff2');font-weight:100 900;font-display:swap}
+*{box-sizing:border-box}
+body{margin:0;background:#fff6df;color:#372319;font:500 17px/1.55 DM,sans-serif;overflow-wrap:anywhere}
+main{max-width:1160px;width:90%;margin:auto}
+header,footer{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:20px 0;border-bottom:2px solid}
+header strong{font:850 31px Fraunces,serif;letter-spacing:-.035em}
+header span{text-align:right}
+p,h1,h2{margin:0}
+.kicker{font:bold 12px/1.5 ui-monospace,monospace;letter-spacing:.09em;text-transform:uppercase}
+.cover,.spread,.numbers{display:grid;align-items:center;gap:6%}
+.cover{grid-template-columns:1fr 26%;padding:48px 0}
+.cover img{width:100%;height:auto;transform:rotate(8deg);filter:drop-shadow(0 12px 0 #55200018)}
+h1,h2{font:780 clamp(42px,6.5vw,87px)/1 Fraunces,serif;letter-spacing:-.045em;margin:14px 0 22px;text-wrap:balance}
+h2{font-size:clamp(31px,3.6vw,46px);margin-top:0}
+.intro{max-width:560px;font-size:clamp(17px,1.6vw,21px)}
+.numbers{grid-template-columns:repeat(3,1fr);gap:0;border:2px solid;border-radius:20px;background:#ffda7e;box-shadow:0 6px #372319;align-items:stretch}
+.metric{padding:22px 7%;font-size:15px}
+.metric+.metric{border-left:1px dashed}
+.metric strong{display:block;font:760 clamp(23px,2.5vw,34px) Fraunces,serif;letter-spacing:-.035em;margin:4px 0}
+.spread{grid-template-columns:1.3fr 1fr;align-items:start;padding:65px 0 35px}
+.step{display:flex;gap:16px;margin:26px 0}
+.step strong,.proof strong{font-size:21px}
+.step p,.proof p{margin:6px 0}
+.num{border:1.5px solid;border-radius:50%;min-width:35px;height:35px;display:grid;place-items:center;background:#ffda7e;font-weight:bold}
+a,.cover .kicker{color:#a03317;text-underline-offset:4px;font-weight:750}
+.warning{padding:clamp(24px,3.5vw,48px);background:#372319;color:#fff6df;border-radius:22px}
+.warning h2,.warning p{margin:20px 0}
+.warning .kicker,.warning a{color:#ffda7e}
+#evidence{border-top:2px solid;padding:32px 0}
+#evidence h2{margin:12px 0 24px}
+.hold{border-left:4px solid #c45327;padding:4px 15px;margin-bottom:18px}
+code{display:block;margin:4px 0 16px;font-size:14px}
+.proof{padding:24px 0 5px;border-top:1px dashed;scroll-margin-top:16px}
+.proof .kicker{margin-top:16px}
+footer{border-top:2px solid;border-bottom:0;font-size:15px}
+@media(max-width:760px){
+  .spread,.numbers{grid-template-columns:1fr;gap:0}
+  .metric{padding:13px 20px}
+  .metric+.metric{border-left:0;border-top:1px dashed}
+  .cover{display:flex;flex-direction:column-reverse;align-items:start;padding:20px 0 28px}
+  .cover img{width:120px;align-self:center;margin-bottom:20px}
+  .spread{padding-top:48px}
+  header span{max-width:150px}
+  .step{gap:12px}
+}
+
+/* A disconnected terminal and three outcomes, selected entirely locally. */
+#recovery{display:grid;grid-template-columns:1fr 1fr;gap:5%;border:2px solid;border-radius:22px;background:#ffda7e;padding:clamp(18px,3.6vw,44px);margin:12px 0 56px;scroll-margin-top:20px}
+#recovery h2{margin:12px 0 18px}
+#recovery code{background:#372319;color:#ffda7e;font:bold 17px monospace;padding:16px;border-radius:9px;margin:16px 0}
+.outcomes{background:#fff6df;padding:clamp(15px,2.5vw,28px);border-radius:16px;align-self:center}
+.switches{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 23px}
+.switches label{cursor:pointer;position:relative}
+.switches input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
+.switches span{border:1px solid;border-radius:100px;padding:10px 12px;font-size:14px;font-weight:750;display:block}
+.switches input:focus-visible+span{outline:3px solid #a03317;outline-offset:2px}
+.switches input:checked+span{background:#372319;color:#fff6df}
+.outcomes strong{font:750 25px/1.2 Fraunces,serif}
+.outcomes div p{margin:10px 0 20px}
+.outcomes .confirmed,.outcomes .failed,.outcomes:has(input:checked:not([value=held])) .held{display:none}
+.outcomes:has([value=confirmed]:checked) .confirmed,.outcomes:has([value=failed]:checked) .failed{display:block}
+@media(max-width:860px){#recovery{grid-template-columns:1fr;gap:22px}}

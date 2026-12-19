@@ -1,0 +1,54 @@
+# Build the receipt from the exact reviewed draft and observed issue.
+# A hosting retry only needs this bundle. Never include journal files.
+grab {readFileSync} from 'node:fs'
+grab {join} from 'node:path'
+grab {stringify} from 'smol-toml'
+grab {reviewedCandidate} from './qualification'
+grab {retrieve} from './inspect'
+grab {page} from './page'
+
+openingSite = (folder,terms,proof) ->
+  {report,bundle,prose} = reviewedCandidate folder,terms
+  renderOpening report.coin,bundle,prose,proof
+
+# A frozen snapshot and the original project use one Kofu renderer.
+renderOpening = (coin,bundle,prose,proof) ->
+  {files} = bundle
+  model = Object.assign {coin:coin,theme:'sunny',opening:proof},prose
+  files['index.html'] = page model
+  currency = {
+    code:coin.code
+    issuer:proof.issuer
+    name:coin.code
+    status:'live'
+    desc:coin.name + ' · Initial issue of ' + coin.issue + ' to ' + coin.allocation + '.'
+    image:'https://' + coin.site + '/penny/coin.png'
+  }
+  files['.well-known/stellar.toml'] = stringify {VERSION:'2.7.0',CURRENCIES:[currency]}
+  forEvery name in ['site.css','display.woff2','body.woff2','licenses.txt']
+    files['penny/' + name] = readFileSync join(__dirname,name)
+  bundle
+
+# Check every visitor-facing dependency on the reviewed origin, including
+# both fonts. No redirects, alternate artwork or unreviewed HTML.
+published = (bundle,request) ->
+  media = {
+    'index.html':'text/html'
+    '.well-known/stellar.toml':'text/plain'
+    'penny/coin.png':'image/png'
+    'penny/site.css':'text/css'
+    'penny/display.woff2':'font/woff2'
+    'penny/body.woff2':'font/woff2'
+  }
+  check = (name) ->
+    path = if name is 'index.html' then '' otherwise name
+    expected = Buffer.from bundle.files[name]
+    actual = waitForIt retrieve(request,'https://' + bundle.domain + '/' + path,media[name],expected.length)
+    actual.equals expected
+  attempt
+    results = waitForIt Promise.all(Object.keys(media).map(check))
+    return results.every Boolean
+  onFail error
+    return no
+
+share {openingSite,published,renderOpening}

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240">
+<title>Meeting That Could’ve Been a Commit</title>
+<g stroke="#251928" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
+<circle cx="120" cy="125" r="108" fill="#3251a4"/>
+<circle cx="120" cy="116" r="106" fill="#92cfff"/>
+<circle cx="120" cy="116" r="95" stroke="#3251a4" stroke-width="3.5" stroke-dasharray="1 8.948" fill="none"/>
+<rect x="53" y="65" width="134" height="120" rx="14" fill="#fffceb"/><path d="M53 97h134V79q0-14-14-14H67q-14 0-14 14Z" fill="#fc735c"/><path d="M85 53v24m70-24v24M78 139h84"/><circle cx="120" cy="139" r="20" fill="#ffcc48"/><path d="m111 138 7 7 12-14"/>
+</g></svg>

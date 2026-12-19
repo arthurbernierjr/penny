@@ -1,0 +1,96 @@
+# One public issue review, isolated from the testnet signer and journal.
+# The wallet signs a unique plain-text acknowledgement. No transaction
+# bytes, signature or reusable approval come out of this workflow.
+grab {randomUUID} from 'node:crypto'
+grab {Keypair,Networks} from '@stellar/stellar-sdk/base'
+grab {fields} from './plan'
+grab {checksum} from './journal'
+grab {reviewedCandidate} from './qualification'
+grab {publicState} from './public-read'
+grab {inspectAccount,feeBasis} from './wallets'
+grab {signing} from './controls'
+grab {construct,inspect} from './public-wire'
+grab {toBaseUnits,positiveUnits,fromBaseUnits} from './amount'
+
+# This release qualifies dedicated, single-master accounts only. Reject
+# alternate signers even if their individual weights look harmless.
+single = (row) ->
+  info = signing row
+  info and row.signers.length is 1 and info.master is 1 and info.thresholds.every((n) -> n <= 1)
+
+# Require a funded issuer that is otherwise empty and an authorized
+# treasury trustline. Never silently combine setup spending with issuance.
+prepare = (folder,terms,adapters,expires) ->
+  {bundle,report} = reviewedCandidate folder,terms
+  {coin} = report
+  {issuer,distributor,maxFeeXlm,maxLockedXlm} = terms
+  state = waitForIt publicState(coin,terms,bundle.files,adapters)
+  {ledger,admin,contract} = state
+  basis = feeBasis state
+  row = state.issuer
+  payer = inspectAccount row,issuer,basis.reserve
+  receiver = inspectAccount state.treasury,distributor,basis.reserve
+  flags = row.flags
+  unless row.home_domain is coin.site and admin is issuer and single(row) and single(state.treasury) and row.subentry_count is 0 and row.num_sponsored is 0 and row.num_sponsoring is 0 and payer.lines.length is 1 and flags.auth_required is no and flags.auth_revocable is no and flags.auth_clawback_enabled is no
+    panic make Error 'Review the dedicated issuer, domain, signer weights, permissions and contract administrator.'
+  lines = receiver.lines.filter (item) -> item.asset_code is coin.code
+  line = lines[0]
+  kind = if coin.code.length <= 4 then 'credit_alphanum4' otherwise 'credit_alphanum12'
+  unless lines.length is 1 and line.asset_type is kind and line.asset_issuer is issuer and line.is_authorized is yes and line.is_clawback_enabled isnt yes and [line.balance,line.buying_liabilities,line.selling_liabilities].every((n) -> toBaseUnits(n) is '0') and BigInt(toBaseUnits(line.limit)) >= BigInt(positiveUnits(coin.issue)) and receiver.balance >= receiver.minimum + receiver.selling
+    panic make Error 'Confirm a funded treasury with one empty authorized trustline and enough receiving room.'
+  lock = coin.policy is 'limited-edition'
+  fee = basis.rate * BigInt(if lock then 2 otherwise 1)
+  locked = if lock then payer.balance otherwise BigInt(0)
+  if fee > BigInt('4294967295') or fee > BigInt(positiveUnits(maxFeeXlm)) or locked > BigInt(toBaseUnits(maxLockedXlm)) or payer.balance < payer.minimum + payer.selling + fee
+    panic make Error 'Fee ceiling, issuer balance at risk or reserve exceeds the approved budget.'
+  intent = {
+    issuer:issuer
+    distributor:distributor
+    code:coin.code
+    issue:coin.issue
+    policy:coin.policy
+    current:row.sequence
+    rate:String(basis.rate)
+    expires:expires
+  }
+  digest = inspect construct(intent),intent
+  review = {
+    network:'mainnet'
+    passphrase:Networks.PUBLIC
+    project:coin
+    terms:terms
+    contract:contract
+    admin:admin
+    feeXlm:fromBaseUnits(String(fee))
+    atRiskXlm:fromBaseUnits(String(locked))
+    sequence:String(BigInt(row.sequence) + BigInt(1))
+    expires:expires
+    digest:digest
+    accounts:checksum([row,state.treasury,ledger.base_reserve_in_stroops,ledger.base_fee_in_stroops])
+  }
+  {review:review,ledger:ledger.sequence,intent:intent}
+
+# A unique message binds the exact issuer, recipient, content, policy,
+# caps and public-network digest. It cannot be used as a Stellar signature
+# over a transaction hash. A second read guards the time spent reviewing.
+reviewPublic = (folder,bindings,adapters) ->
+  fields bindings,['network','domain','issuer','distributor','revision','maxFeeXlm','maxLockedXlm']
+  terms = Object.freeze structuredClone(bindings)
+  positiveUnits terms.maxFeeXlm
+  toBaseUnits terms.maxLockedXlm
+  expires = Math.floor(Date.now() / 1000) + 180
+  first = waitForIt prepare(folder,terms,adapters,expires)
+  challenge = 'PENNY REVIEW ONLY / NO PAYMENT / ' + randomUUID() + ' / ' + JSON.stringify(first.review)
+  attempt
+    signature = waitForIt adapters.confirm(challenge)
+    valid = signature instanceof Uint8Array and Keypair.fromPublicKey(terms.issuer).verify(Buffer.from(challenge),signature)
+  onFail error
+    panic make Error 'Wallet review interrupted. Nothing submitted.'
+  unless valid
+    panic make Error 'Fresh issuer wallet confirmation required. Nothing submitted.'
+  latest = waitForIt prepare(folder,terms,adapters,expires)
+  if Date.now() >= expires * 1000 or latest.ledger < first.ledger or checksum(first.review) isnt checksum(latest.review)
+    panic make Error 'Public review expired or changed. Start again.'
+  {status:'reviewed',authorized:no,ledger:latest.ledger,review:latest.review}
+
+share {reviewPublic,prepare}

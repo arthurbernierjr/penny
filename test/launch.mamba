@@ -1,0 +1,162 @@
+# Keep the money-moving branch disconnected. Simulate a dropped response
+# after ledger inclusion, then restart with the same private local folder.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {readFileSync,writeFileSync,readdirSync,existsSync} from 'node:fs'
+grab {scenario} from './support/launch.mamba'
+grab {checksum} from '../dist/journal'
+grab {checkEnvelope} from '../dist/public-proof'
+grab {recoverPublic,releaseRegister} from '..'
+
+test '001 · lost reply, website outage, publication and replay cost exactly one issue', (t) ->
+  forEvery policy in ['limited-edition','replenishable']
+    s = scenario t,policy
+    item = {episode:1,folder:s.folder}
+    start = waitForIt s.launch()
+    assert.deepEqual releaseRegister([item]),[]
+    assert.equal start.status,'held'
+    assert.equal s.sent,1
+    assert.equal s.tx.hash,start.digest
+    waitForIt assert.rejects(s.launch(),/Recover/)
+    first = waitForIt s.recover()
+    assert.equal first.status,'repair-site'
+    assert.equal first.proof.locked,policy is 'limited-edition'
+    assert.equal first.proof.ledger,81
+    assert.equal first.proof.issue,'104'
+    assert.equal first.proof.treasury,s.terms.distributor
+    files = first.bundle.files
+    assert.match files['index.html'],/Stellar mainnet/
+    assert.ok files['index.html'].includes(start.digest)
+    assert.doesNotMatch files['index.html'],/testnet/i
+    assert.match files['.well-known/stellar.toml'],/live/
+    # A new process needs only GET for the site. The issuer wallet and
+    # Stellar RPC are deliberately absent on this path.
+    reads = {request:s.adapters.request}
+    resume = -> recoverPublic(s.folder,reads)
+    s.host = Object.assign {},files,{'penny/coin.png':Buffer.from('bad')}
+    assert.equal (waitForIt resume()).status,'repair-site'
+    s.host = files
+    done = waitForIt resume()
+    assert.equal done.status,'verified'
+    assert.deepEqual (waitForIt resume()),done
+    s.host = null
+    assert.equal (waitForIt resume()).status,'repair-site'
+    assert.equal s.sent,1
+    assert.equal s.signed,1
+    assert.deepEqual releaseRegister([item,item]),[{episode:1,release:done.release}]
+    assert.throws (-> releaseRegister([item,{folder:s.folder,episode:2}])),/Conflicting/
+    assert.throws (-> releaseRegister([{episode:105}])),RangeError
+    root = s.folder + '/.penny/mainnet/'
+    assert.deepEqual readdirSync(root).sort(),['dispatch','issue','opening','release']
+    forEvery name in readdirSync(root)
+      raw = readFileSync root + name,'utf8'
+      assert.ok not raw.includes(s.tx.envelope_xdr)
+      assert.doesNotMatch raw,/S[A-Z2-7]{55}/
+    s.host = files
+    forEvery name in ['release','opening']
+      fake = {transaction:'wrong'}
+      writeFileSync root + name,JSON.stringify({value:fake,checksum:checksum(fake)})
+      waitForIt assert.rejects(resume(),/Conflicting|Mismatched/)
+      assert.throws (-> releaseRegister([item])),/does not match/
+
+test '001 · no payment on a changed review, missing decision or bad wallet response', (t) ->
+  s = scenario t
+  s.adapters.approve = -> null
+  assert.equal (waitForIt s.launch()).status,'cancelled'
+  s.adapters.approve = (review) ->
+    s.a.sequence = '14'
+    review.digest
+  waitForIt assert.rejects(s.launch(),/expired/)
+  assert.equal s.signed,0
+  forEvery mode in ['decline','corrupt','stale','absent']
+    s = scenario t
+    if mode is 'decline'
+      s.adapters.authorize = -> null
+    otherwise if mode is 'stale'
+      s.adapters.authorize = (review) ->
+        s.a.sequence = '18'
+        review.digest
+    otherwise
+      s.adapters.sign = -> if mode is 'absent' then null otherwise 'bad envelope'
+    assert.equal (waitForIt s.launch()).status,'held'
+    assert.equal s.sent,0
+    waitForIt assert.rejects(s.launch(),/Recover/)
+
+test '001 · two readers must agree on payment, fee, first issue, authority and supply', (t) ->
+  s = scenario t
+  waitForIt s.launch()
+  root = s.folder + '/.penny/mainnet/'
+  entry = JSON.parse(readFileSync(root + 'issue')).value
+  assert.equal checkEnvelope(entry,s.tx.envelope_xdr),yes
+  assert.equal checkEnvelope(Object.assign({},entry,{digest:'wrong'}),s.tx.envelope_xdr),no
+  forEvery change in [[s.result,'status','NOT_FOUND'],[s.result,'ledger',79],[s.tx,'fee_charged','9999'],[s.tx,'fee_charged','1'],[s.tx,'result_xdr','different'],[s.result,'resultXdr','bad'],[s.tx,'successful',no],[s,'admin',s.terms.distributor],[s.a.signers[0],'weight',1],[s.line,'balance','103'],[s.ops[1],'type','payment'],[s.ops.at(-1),'transaction_hash','swapped']]
+    [item,key,value] = change
+    old = item[key]
+    item[key] = value
+    assert.equal (waitForIt s.recover()).status,'held',key
+    assert.equal existsSync(root + 'opening'),no
+    item[key] = old
+  assert.equal (waitForIt s.recover()).status,'repair-site'
+  assert.equal s.sent,1
+
+test '001 · transport success alone never publishes a site', (t) ->
+  s = scenario t
+  s.adapters.submit = -> {status:'SUCCESS'}
+  assert.equal (waitForIt s.launch()).status,'held'
+  assert.equal existsSync(s.folder + '/.penny/mainnet/opening'),no
+test '001 · verified projects sort by episode and conflicting slots fail', (t) ->
+  projects = []
+  forEvery code in ['SPUD','YAM']
+    s = scenario t,'limited-edition',code
+    waitForIt s.launch()
+    s.host = (waitForIt s.recover()).bundle.files
+    assert.equal (waitForIt s.recover()).status,'verified'
+    projects.unshift {episode:projects.length + 1,folder:s.folder}
+  assert.deepEqual releaseRegister(projects).map((row) -> row.release.code),['SPUD','YAM']
+  projects[0].episode = 1
+  assert.throws (-> releaseRegister(projects)),/Conflicting/
+
+# An ascending page must contain the whole issue even if an unrelated
+# trustline arrives between inclusion and recovery. Never expose a wallet
+# prompt for a request that would exceed the history supported here.
+test 'Reserve space for the entire opening and recover past subsequent trustlines', (t) ->
+  forEvery policy in ['limited-edition','replenishable']
+    limit = if policy is 'limited-edition' then 197 otherwise 198
+    s = scenario t,policy
+    while s.ops.length < limit + 1
+      s.ops.push {type:'change_trust'}
+    waitForIt assert.rejects(s.launch(),/Public evidence/)
+    assert.equal s.signed,0
+    s.ops.pop()
+    assert.equal (waitForIt s.launch()).status,'held'
+    s.ops.push {type:'change_trust'}
+    assert.equal s.ops.length,200
+    assert.equal (waitForIt s.recover()).status,'repair-site'
+    assert.equal s.sent,1
+
+# Two new trustlines put the lock alone on page two. More can put both
+# operations there. Reject an unusable cursor without another submission.
+test 'Read across a page boundary if trustlines arrive before inclusion', (t) ->
+  forEvery count in [2,3]
+    s = scenario t
+    while s.ops.length < 197
+      s.ops.push {type:'change_trust'}
+    assert.equal (waitForIt s.launch()).status,'held'
+    extra = count
+    while extra > 0
+      extra -= 1
+      s.ops.splice 197,0,{type:'change_trust'}
+    request = s.adapters.request
+    s.adapters.request = (url,options) ->
+      if not url.includes('/operations?')
+        return request(url,options)
+      start = if url.endsWith('&cursor=200') then 200 otherwise 0
+      records = if s.empty and start then [] otherwise s.ops.slice(start,start + 200)
+      return make Response JSON.stringify({_embedded:{records:records}})
+    assert.equal (waitForIt s.recover()).status,'held'
+    s.ops[199].paging_token = '200'
+    s.empty = yes
+    assert.equal (waitForIt s.recover()).status,'held'
+    s.empty = no
+    assert.equal (waitForIt s.recover()).status,'repair-site'
+    assert.equal s.sent,1

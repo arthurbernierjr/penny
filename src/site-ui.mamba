@@ -1,0 +1,65 @@
+# Interactive staging and read-only comparison. Public addresses are typed
+# at the prompt, never loaded as executable project settings or saved.
+grab {site,stage} from './site'
+grab {verifySite} from './inspect'
+grab {terminal} from './terminal'
+grab {load} from './storage'
+grab {readProject} from './project'
+grab {resolve} from 'node:path'
+options = ['--sunny','--ink','--existing','--verify']
+
+# siteGuide lets a creator rehearse with a labeled placeholder, while
+# requiring an explicit domain and issuer before contacting any host.
+siteGuide = (ui,dir,coin,io,flag) ->
+  ui.say '\n  ' + ui.gold('PENNY   /   COIN WEBSITE   /   TESTNET DRAFT')
+  ui.say '  Proposed home domain · ' + (coin.site or 'Choose a domain in your draft')
+  ui.say '  Check the domain and issuer before any permanent lock.'
+  if not flag
+    pick = waitForIt ui.choose 'Choose a website step',['Sunny · warm Kofu page','Ink · night poster','Existing site · metadata and PNG only','Check HTTPS and issuer home domain','Back']
+    return 0 if pick is 4
+    flag = options[pick]
+  if flag is '--verify'
+    domain = waitForIt ui.ask 'Type your domain to allow HTTPS and testnet reads'
+    unless domain and domain is coin.site
+      panic make Error 'Domain confirmation did not match. No request sent.'
+    issuer = waitForIt ui.ask 'Public testnet issuer (G address only)'
+    result = waitForIt verifySite(dir,coin,issuer,io.fetch)
+    ui.say '  ✓ HTTPS metadata and PNG match.'
+    ui.say '  Observed home domain · ' + (result.observed or 'none')
+    if result.linked
+      ui.say '  ✓ Testnet issuer points back to the domain. Supply and signing rights remain unverified.'
+      return 0
+    ui.say '  ! Hold any lock. Check issuer activation and home domain on testnet.'
+    return 3
+  if flag isnt '--sample'
+    value = waitForIt ui.ask 'Public testnet issuer (G only) · Enter for an example'
+  theme = if flag is '--sample' then 'sunny' otherwise flag.slice(2)
+  bundle = site dir,coin,(value or undefined),theme
+  output = stage dir,bundle
+  ui.say '  ' + (if bundle.sample then 'Example issuer · never fund or publish' otherwise 'Proposed issuer') + ' · ' + bundle.issuer
+  ui.say '  ✓ Local files only · ' + output
+  ui.say '  Review /.well-known/stellar.toml and /penny/coin.png before hosting.'
+  if theme is 'existing'
+    ui.say '  Merge the currency entry into your existing TOML. Keep other assets intact.'
+  0
+
+# siteCommand is available independently from the saved draft menu.
+siteCommand = (args,io) ->
+  flags = args.filter (arg) -> arg.startsWith('-')
+  paths = args.filter (arg) -> not arg.startsWith('-')
+  flag = flags[0]
+  if paths.length > 1 or flags.length > 1 or flag and flag isnt '--sample' and flag not in options
+    io.stderr.write 'Use penny site [folder] [--sample | --sunny | --ink | --existing | --verify]\n'
+    return 2
+  dir = resolve(paths[0] or '.')
+  text = load dir
+  unless text
+    panic make Error 'Open a folder containing penny.mamba.'
+  ui = terminal io.stdin,io.stdout,not Object.hasOwn(io.env,'NO_COLOR')
+  attempt
+    status = waitForIt siteGuide(ui,dir,readProject(text),io,flag)
+    return status
+  regardless
+    ui.close()
+
+share {siteCommand,siteGuide}

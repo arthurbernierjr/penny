@@ -1,0 +1,20 @@
+# A read-only check of the original public rehearsal. Pin the domain
+# here so the offline template can safely keep its .example address.
+grab {readFileSync} from 'node:fs'
+grab {join} from 'node:path'
+grab {stellar,readProject} from '../..'
+client = stellar {network:'testnet'}
+proof = require './testnet.json'
+coin = Object.assign {},readProject(readFileSync(join(__dirname,'penny.mamba'),'utf8')),{site:'spud.mastersinhustle.com'}
+verify = ->
+  report = waitForIt client.audit(coin,proof)
+  console.log JSON.stringify(report,null,2)
+  unless report.domain is coin.site and report.issuanceBlocked and report.treasuryBalance is '103' and report.recipientBalance is '1'
+    panic make Error 'The current balances, issuer or home domain differ from the SPUD rehearsal.'
+  website = waitForIt client.verifySite(__dirname,coin,proof.issuer)
+  unless website.linked
+    panic make Error 'The website and account no longer link to each other.'
+  console.log 'The issuer, hosted metadata and reviewed artwork agree.'
+verify().catch (error) ->
+  console.error error.message
+  process.exitCode = 1

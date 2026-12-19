@@ -1,0 +1,21 @@
+{
+  "name": "@codecomeup/penny",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Offline token arithmetic and claim review for 104 Stupid Coins",
+  "engines": {
+    "node": ">=24"
+  },
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "mamba --strict --cjs -c src/*.mamba -o dist",
+    "test": "npm run build && node -r mambascript/register --test test/*.mamba",
+    "coverage": "npm run build && node -r mambascript/register --experimental-test-coverage --test-coverage-include=\"dist/**/*.js\" --test-coverage-lines=100 --test-coverage-functions=100 --test-coverage-branches=100 --test test/*.mamba",
+    "acceptance": "npm run build && node -r mambascript/register --test test/coins.mamba",
+    "show": "npm run build --silent && node -r mambascript/register examples/show.mamba",
+    "bench": "npm run build --silent && node -r mambascript/register benchmarks/offline.mamba"
+  },
+  "dependencies": {
+    "mambascript": "2.0.4"
+  }
+}

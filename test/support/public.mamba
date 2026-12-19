@@ -1,0 +1,91 @@
+# Simulate the public read API in memory. Generate fresh test-only keys,
+# never fund them, and permit no submission or real DNS/HTTP requests.
+grab {Keypair,Networks,Asset,Address,xdr} from '@stellar/stellar-sdk/base'
+grab {cpSync,mkdtempSync,rmSync,writeFileSync,readFileSync} from 'node:fs'
+grab {join} from 'node:path'
+grab {tmpdir} from 'node:os'
+grab {readProject,writeProject,qualification,candidateFiles,reviewPublic} from '../..'
+fixture = require './spud-ledger.json'
+
+create = (t,policy = 'limited-edition',code = 'SPUD',source = 'examples/spud') ->
+  folder = mkdtempSync join(tmpdir(),'penny-public-')
+  t.after -> rmSync folder,{force:yes,recursive:yes}
+  cpSync source,folder,{recursive:yes,filter:(path) -> not path.endsWith('/.penny')}
+  path = join folder,'penny.mamba'
+  domain = code.toLowerCase() + '.codecomeup.com'
+  project = readProject readFileSync(path,'utf8')
+  writeFileSync path,writeProject(Object.assign({},project,{site:domain,code:code,policy:policy}))
+  key = Keypair.random()
+  issuer = key.publicKey()
+  distributor = Keypair.random().publicKey()
+  contract = (make Asset(code,issuer)).contractId(Networks.PUBLIC)
+  terms = {network:'mainnet',issuer:issuer,distributor:distributor,revision:qualification(folder).revision,domain:domain,maxFeeXlm:'0.00002',maxLockedXlm:'2'}
+  {files} = candidateFiles folder,terms
+  row = (id) ->
+    {
+      account_id:id
+      sequence:'11'
+      flags:{auth_required:no,auth_revocable:no,auth_clawback_enabled:no}
+      signers:[{type:'ed25519_public_key',key:id,weight:1}]
+      thresholds:{low_threshold:0,med_threshold:1,high_threshold:1}
+      balances:[{asset_type:'native',balance:'2',selling_liabilities:'0'}]
+      subentry_count:0
+      num_sponsoring:0
+      num_sponsored:0
+    }
+  a = row issuer
+  b = row distributor
+  a.home_domain = domain
+  b.subentry_count = 1
+  line = {asset_type:(if code.length > 4 then 'credit_alphanum12' otherwise 'credit_alphanum4'),asset_code:code,asset_issuer:issuer,is_authorized:yes,limit:project.issue,balance:'0',selling_liabilities:'0',buying_liabilities:'0'}
+  b.balances.push line
+  summary = structuredClone fixture.asset
+  summary.asset_issuer = issuer
+  summary.asset_code = code
+  summary.contract_id = contract
+  summary.balances.authorized = '0'
+  ops = [{type:'create_account',account:issuer},{type:'set_options'},{type:'change_trust'}]
+  ledger = {sequence:80,closed_at:(make Date()).toISOString(),base_reserve_in_stroops:5000000,base_fee_in_stroops:100}
+  s = {terms:terms,folder:folder,files:files,a:a,b:b,line:line,asset:summary,ops:ops,ledger:ledger,key:key,calls:0,admin:issuer,net:Networks.PUBLIC,rate:'100'}
+  list = (records) -> {_embedded:{records:records}}
+  request = (url,options) ->
+    if options.method or s.down
+      return make Response '',{status:503}
+    if url.startsWith('https://' + domain + '/')
+      file = url.split(domain + '/')[1]
+      type = if file.endsWith('.png') then 'image/png' otherwise 'text/plain'
+      return make Response files[file],{headers:{'content-type':type,'access-control-allow-origin':'*'}}
+    routes = make Map()
+    base = 'https://horizon.stellar.org'
+    if s.cross and url.includes('/operations?')
+      ledger.sequence += 1
+    routes.set base + '/',{network_passphrase:Networks.PUBLIC,history_latest_ledger:ledger.sequence}
+    routes.set base + '/accounts/' + issuer,a
+    routes.set base + '/accounts/' + distributor,b
+    routes.set base + '/accounts/' + issuer + '/operations?order=asc&limit=200',list(ops)
+    routes.set base + '/assets?asset_issuer=' + issuer + '&limit=2',list([summary])
+    routes.set base + '/ledgers?order=desc&limit=1',list([ledger])
+    headers = if url.includes('/operations?') then {} otherwise {'latest-ledger':String(ledger.sequence)}
+    make Response JSON.stringify(routes.get(url)),{headers:headers}
+  rpc = (method,params) ->
+    if method is 'getNetwork'
+      return {passphrase:s.net}
+    if method is 'getFeeStats'
+      return {latestLedger:ledger.sequence,inclusionFee:{p90:s.rate}}
+    unless method is 'getLedgerEntries'
+      panic make Error 'Unexpected write.'
+    instance = xdr.LedgerEntryData.fromXDR fixture.snapshot.entries[1].xdr,'base64'
+    instance.contractData.contract = (make Address(contract)).toScAddress()
+    instance.contractData.val.instance.storage[1].val = (make Address(s.admin)).toScVal()
+    record = {key:s.badKey or params.keys[0],lastModifiedLedgerSeq:75,xdr:instance.toXDR('base64')}
+    {entries:[record],latestLedger:ledger.sequence}
+  confirm = (message) ->
+    s.calls += 1
+    s.signature = key.sign Buffer.from(message)
+    s.message = message
+    s.signature
+  s.adapters = {request:request,rpc:rpc,confirm:confirm}
+  s.run = -> reviewPublic(folder,terms,s.adapters)
+  s
+
+share {create}

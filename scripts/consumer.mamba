@@ -1,0 +1,22 @@
+# Compiled in the checkout, then executed in the isolated consumer.
+# The production runtime should work with only the declared dependencies.
+grab assert from 'node:assert/strict'
+grab {seriesReport,archiveRelease,replayArchive,recheckArchive,qualificationPage,qualification,launchPublic,recoverPublic,releaseRegister,stellar,candidateFiles,reviewPublic} from '@codecomeup/penny'
+grab {join} from 'node:path'
+folder = join process.cwd(),'node_modules/@codecomeup/penny/examples/spud'
+proof = require join(folder,'testnet.json')
+forEvery api in [seriesReport,archiveRelease,replayArchive,recheckArchive,reviewPublic,launchPublic,recoverPublic,releaseRegister]
+  assert.equal typeof api,'function'
+assert.deepEqual releaseRegister([{episode:1,folder:folder}]),[]
+assert.throws (-> stellar({network:'mainnet'})),/disabled/
+report = qualification folder
+assert.equal report.revision,process.argv[2]
+assert.throws (-> candidateFiles(folder,{issuer:proof.issuer,distributor:proof.treasury})),/fresh accounts/
+files = qualificationPage(folder).files
+assert.ok files['index.html'].includes(report.revision)
+assert.ok files['penny/coin.png'].length > 0
+assert.ok files['penny/display.woff2'].length > 0
+assert.ok stellar({network:'testnet'}).sampleReceipt(folder,report.coin).files['index.html'].includes('103')
+forEvery path in Object.keys(require.cache)
+  assert.ok path.startsWith(process.cwd() + '/')
+console.log 'Packed CLI and SDK agree on SPUD. No public launch recorded.'

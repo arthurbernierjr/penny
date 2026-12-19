@@ -1,0 +1,47 @@
+# Reproducible wallet exercise for the current draft. No network reads.
+# Both states are invented examples, including the addresses and fees.
+grab {Networks} from '@stellar/stellar-sdk/base'
+grab {sandbox,normalize} from './project'
+grab {quote} from './wallets'
+
+# row models a funded account with no sponsorship and no open XLM offers.
+row = (key,amount) ->
+  {
+    account_id:key
+    subentry_count:0
+    num_sponsoring:0
+    num_sponsored:0
+    flags:{auth_required:no}
+    balances:[{asset_type:'native',balance:amount,selling_liabilities:'0'}]
+  }
+
+# sampleWallets(project, true) shows the same payment after the distributor
+# has added a trustline. Its minimum balance already includes that entry.
+sampleSnapshot = (project,prepared = no) ->
+  coin = normalize project
+  distributor = row sandbox.distributor,'2'
+  if prepared
+    distributor.subentry_count = 1
+    distributor.balances.push {
+      asset_type:if coin.code.length <= 4 then 'credit_alphanum4' otherwise 'credit_alphanum12'
+      asset_code:coin.code
+      asset_issuer:sandbox.issuer
+      is_authorized:yes
+      limit:coin.issue
+      balance:'0'
+      buying_liabilities:'0'
+    }
+  snapshot = {
+    passphrase:Networks.TESTNET
+    ledger:{sequence:1,base_reserve_in_stroops:5000000,base_fee_in_stroops:100}
+    stats:{latestLedger:1,inclusionFee:{p90:'100'}}
+    issuer:row(sandbox.issuer,'1.1')
+    distributor:distributor
+  }
+  snapshot
+
+# sampleWallets adds the fictional provenance to a normal wallet quote.
+sampleWallets = (project,prepared = no) ->
+  Object.assign quote(project,sandbox,sampleSnapshot(project,prepared)),{source:'sample'}
+
+share {sampleWallets,sampleSnapshot}

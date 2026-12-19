@@ -1,0 +1,11 @@
+# Public Penny draft. Keep wallet keys out of this file.
+coin =
+  name: 'Friday at 4:59'
+  code: 'FRIDAY'
+  issue: '459'
+  policy: 'limited-edition'
+  allocation: 'Weekend relief fund'
+  image: 'art/friday.png'
+  story: 'story.md'
+  site: 'friday.example'
+share coin

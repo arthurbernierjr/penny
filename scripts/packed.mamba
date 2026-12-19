@@ -1,0 +1,57 @@
+# Install the actual tarball into a new consumer directory with no
+# global compiler, ancestor dependencies, user NODE_PATH or lifecycle scripts.
+grab assert from 'node:assert/strict'
+grab {execFileSync,spawnSync} from 'node:child_process'
+grab {realpathSync,writeFileSync,mkdtempSync,rmSync,readFileSync} from 'node:fs'
+grab {join,dirname,normalize} from 'node:path'
+grab {tmpdir} from 'node:os'
+root = mkdtempSync join(tmpdir(),'penny-pack-')
+attempt
+  raw = execFileSync 'npm',['pack','--json','--silent','--pack-destination',root],{encoding:'utf8'}
+  [manifest] = JSON.parse raw
+  metadata = JSON.parse readFileSync('package.json','utf8')
+  assert.equal manifest.version,metadata.version
+  paths = new Set(manifest.files.map((file) -> file.path))
+  forEvery name in ['LICENSE','README.md','CHANGELOG.md','dist/licenses.txt','dist/index.js','dist/cli.js']
+    assert.ok paths.has(name),name
+  # Check the package readers get, including links in the shipped guides.
+  forEvery file in manifest.files
+    if file.path.endsWith('.md')
+      links = readFileSync(file.path,'utf8').matchAll(/\]\(([^)#]+)(?:#[^)]*)?\)/g)
+      forEvery item in Array.from(links)
+        unless /^https?:/.test item[1]
+          target = normalize join(dirname(file.path),item[1])
+          assert.ok paths.has(target),file.path + ' links to absent ' + target
+    assert.doesNotMatch file.path,/[.](?:keys?|pem|log|tgz)$|(^|\/)\.env/
+    assert.doesNotMatch file.path,/(^|\/)([.]penny|[.]env|secrets[.]mamba|temporary[.]keys|spud-ledger[.]json|node_modules|legacy)(\/|$)/
+    if /[.](mamba|md|js|json)$/.test(file.path)
+      assert.doesNotMatch readFileSync(file.path,'utf8'),/S[A-Z2-7]{55}|BEGIN [A-Z ]*PRIVATE KEY/,file.path
+  writeFileSync join(root,'package.json'),'{"private":true}'
+  env = Object.assign {},process.env
+  delete env.NODE_PATH
+  delete env.NODE_OPTIONS
+  opts = {env:env,cwd:root,encoding:'utf8'}
+  execFileSync 'npm',['install','--prefix',root,'--offline','--no-audit','--ignore-scripts','--no-fund',manifest.filename],opts
+  execFileSync 'node_modules/.bin/mamba',['--strict','--cjs','-c','scripts/consumer.mamba','-o',root]
+  bin = join root,'node_modules/.bin/penny'
+  project = 'node_modules/@codecomeup/penny/examples/spud'
+  assert.equal realpathSync(bin),join(root,'node_modules/@codecomeup/penny/dist/cli.js')
+  assert.equal execFileSync(bin,['--version'],opts).trim(),manifest.version
+  assert.match execFileSync(bin,['review','--help'],opts),/penny review/
+  season = JSON.parse execFileSync(bin,['series',dirname(project),'--json'],opts)
+  assert.deepEqual [season.drafts,season.open,season.held,season.archived],[10,94,0,0]
+  console.log 'All ten installed examples agree with the series manifest.'
+  check = spawnSync bin,['qualify',project,'--json'],opts
+  assert.equal check.status,3,check.stderr
+  report = JSON.parse check.stdout
+  assert.equal report.authorized,no
+  assert.equal spawnSync(bin,['launch',project,'--mainnet'],opts).status,2
+  assert.equal spawnSync(bin,['sign',project,'--mainnet'],opts).status,2
+  assert.equal spawnSync(bin,['recover',project],opts).status,3
+  demo = JSON.parse execFileSync(bin,['consequences',project,'--sample','--json'],opts)
+  assert.equal demo.later.remaining,'103'
+  console.log execFileSync(process.execPath,['--no-global-search-paths','consumer.js',report.revision],opts)
+  console.log manifest.integrity
+  console.log manifest.filename,manifest.files.length,'files',manifest.size,'bytes'
+regardless
+  rmSync root,{recursive:yes,force:yes}

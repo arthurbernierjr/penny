@@ -1,0 +1,97 @@
+# Independent boundary checks. Use integer identities rather than the show's
+# expected answers, and try malformed data from a missing or confused reader.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {toBaseUnits,fromBaseUnits,review} from '../dist'
+
+# One decimal digit beyond precision must never round a claim into a match.
+test 'Reject ambiguous numbers, coercion, enormous text and loss of precision', ->
+  forEvery value in [0,1.5,null,undefined,[],{},'',true,'01','-0','1.','1e2','+1','1,000',' 1','1 ','1\n','.5','٠','0'.repeat(100000)]
+    assert.throws (-> toBaseUnits(value,2,'spl')),TypeError
+    assert.throws (-> fromBaseUnits(value,2,'erc20')),TypeError
+  assert.throws (-> toBaseUnits('0.001',2,'spl')),/never rounds/
+  assert.throws (-> toBaseUnits('1.0',0,'erc20')),RangeError
+  assert.throws (-> fromBaseUnits('0.1',1,'spl')),TypeError
+
+# An omitted decimal count cannot be inferred from the symbol.
+test 'Both families require explicit format and an unsigned byte scale', ->
+  forEvery value in [-1,256,0.2,'2',null,NaN,Infinity,undefined]
+    assert.throws (-> fromBaseUnits('10',value,'spl')),RangeError
+  forEvery value in [null,undefined,'evm','constructor','__proto__',['spl']]
+    assert.throws (-> toBaseUnits('1',0,value)),TypeError
+
+# Cover every legal scale in both directions, including amounts several
+# orders of magnitude larger than the precision of floating point numbers.
+test 'Integer conversion is reversible across all 256 decimal positions', ->
+  forEvery [family,bits] in [['spl',64],['erc20',256]]
+    end = BigInt(2) ** BigInt(bits)
+    max = String(end - BigInt(1))
+    assert.throws (-> toBaseUnits(String(end),0,family)),RangeError
+    assert.throws (-> fromBaseUnits(String(end),0,family)),RangeError
+    assert.throws (-> toBaseUnits(max,1,family)),RangeError
+    forEvery scale in [0..255]
+      forEvery raw in ['0','1','11','100','1001','9007199254740993',max]
+        display = fromBaseUnits raw,scale,family
+        assert.equal toBaseUnits(display,scale,family),raw
+        assert.ok not display.includes('e')
+      if scale > 0
+        smallest = '0.' + '0'.repeat(scale - 1) + '1'
+        assert.equal fromBaseUnits('1',scale,family),smallest
+        assert.equal toBaseUnits(smallest,scale,family),'1'
+
+# Independent known values catch inverse errors that a round trip can hide.
+test 'Amounts retain internal zeros and discard only trailing fractional zeros', ->
+  assert.equal toBaseUnits('1.005',6,'erc20'),'1005000'
+  assert.equal fromBaseUnits('1005000',6,'erc20'),'1.005'
+  assert.equal toBaseUnits('90071992547409.93',2,'spl'),'9007199254740993'
+  assert.equal fromBaseUnits('18446744073709551615',9,'spl'),'18446744073.709551615'
+  assert.equal fromBaseUnits('0',255,'erc20'),'0'
+
+claim = Object.freeze {asset:'demo:potato',network:'solana-devnet',units:'104',decimals:2}
+observed = Object.freeze {network:'solana-devnet',asset:'demo:potato',raw:'10400',decimals:2,program:'spl-original',mintAuthority:null}
+change = (item,fields) -> Object.assign {},item,fields
+
+# A new promise must be scoped deliberately. Never drop an unrecognized
+# clause and report success for just the familiar part.
+test 'Invalid claims fail before consulting any observation', ->
+  forEvery bad in [null,42,{},[],change(claim,{price:'9'}),change(claim,{network:'solana'}),change(claim,{network:null}),change(claim,{asset:'SPUD'}),change(claim,{asset:[]}),change(claim,{units:104})]
+    assert.throws (-> review(bad,observed)),TypeError
+
+# Reports describe observation problems without turning unknowns into zero.
+test 'Missing and unrelated evidence cannot establish supply or authority', ->
+  forEvery record in [undefined,null,1,'10400',[]]
+    assert.equal review(claim,record).reason,'no-observation'
+  forEvery record in [{},Object.create(observed),change(observed,{asset:'demo:twin'}),change(observed,{network:'base-sepolia'})]
+    result = review claim,record
+    assert.equal result.reason,'unrelated-observation'
+    assert.equal result.issuance,'unknown'
+    assert.equal result.supply,'unknown'
+  forEvery scale in [null,-1,256]
+    assert.equal review(claim,change(observed,{decimals:scale})).reason,'unknown-decimals'
+  assert.equal review(claim,change(observed,{raw:0})).reason,'invalid-base-units'
+
+# Independent dimensions keep a correct count from hiding another mint key.
+test 'A snapshot can match while authority is retained or unseen', ->
+  result = review claim,observed
+  assert.equal result.reason,'exact-supply'
+  assert.equal result.issuance,'closed'
+  assert.equal result.expectedBaseUnits,'10400'
+  assert.deepEqual JSON.parse(JSON.stringify(result)),result
+  assert.equal review(claim,change(observed,{raw:'10401'})).reason,'different-supply'
+  assert.equal review(claim,change(observed,{decimals:0,raw:'104'})).reason,'different-decimals'
+  assert.equal review(claim,change(observed,{mintAuthority:'demo:baker'})).issuance,'retained'
+  assert.equal review(claim,change(observed,{mintAuthority:false})).issuance,'unknown'
+  assert.equal review(claim,change(observed,{program:'spl-extensions'})).issuance,'unknown'
+
+# Reject weak stand-ins for review evidence. ERC-20 does not expose the
+# SPL mint authority. A null field must never count as proof on this path.
+test 'Only an explicit contract review can establish constructor-only issuance', ->
+  lab = change claim,{network:'base-sepolia'}
+  facts = change observed,{network:lab.network,issuance:'constructor-only',upgradeable:no}
+  forEvery flag in [null,'true',false,1]
+    assert.equal review(lab,change(facts,{reviewed:flag})).issuance,'unknown'
+  direct = change facts,{reviewed:yes}
+  assert.equal review(lab,direct).issuance,'closed'
+  assert.equal review(lab,change(direct,{upgradeable:yes})).issuance,'changeable'
+  assert.equal review(lab,change(direct,{issuance:'mintable'})).issuance,'retained'
+  assert.equal review(lab,change(direct,{upgradeable:'false'})).issuance,'unknown'

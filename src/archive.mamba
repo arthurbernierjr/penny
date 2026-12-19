@@ -1,0 +1,75 @@
+# An opening is historical. A later gift, a new site design or a missing
+# provider must never become a reason to sign another initial payment.
+# A local pin detects changes. A caller must trust its origin separately.
+grab {realpathSync} from 'node:fs'
+grab {join} from 'node:path'
+grab {Networks} from '@stellar/stellar-sdk/base'
+grab {checksum,read} from './journal'
+grab {fields} from './plan'
+grab {asset} from './classic'
+grab {positiveUnits} from './amount'
+grab {normalize} from './project'
+grab {artwork,storyText} from './site'
+grab {reviewedCandidate,reserved} from './qualification'
+grab {releaseRegister} from './public-launch'
+grab {construct,inspect} from './public-wire'
+grab {inclusion} from './public-proof'
+grab {renderOpening,published} from './public-site'
+
+# Only export a completed local opening. Copy public fields individually
+# so wallet caps, journal records, comments and signatures stay behind.
+# Capture the original prose as validated by the reviewed candidate.
+archiveRelease = (folder) ->
+  [row] = releaseRegister [{episode:1,folder:folder}]
+  unless row
+    panic make Error 'No completed release here. Preserve your project and check recovery.'
+  root = join realpathSync(folder),'.penny','mainnet'
+  {terms,intent,version} = read root,'issue'
+  {report,bundle,story} = reviewedCandidate folder,terms
+  {coin} = report
+  {release} = row
+  {issuer,treasury,transaction,ledger,checkedAtLedger,feeXlm,locked,contract,administrator,revision,network,code,issue,domain} = release
+  proof = {issuer,treasury,transaction,ledger,checkedAtLedger,feeXlm,locked,contract,administrator,revision,network,code,issue,domain}
+  {current,rate,expires} = intent
+  record = {schema:1,version:version or 'unknown',coin,proof,current,rate,expires,story:story.toString('base64'),icon:bundle.files['penny/coin.png'].toString('base64')}
+  pin = checksum record
+  replayArchive record,pin
+  {record,pin}
+
+# Restore a visitor bundle in memory. Reconstruct the original unsigned
+# envelope from the saved sequence and bounds and check it independently.
+# Neither the original working folder nor a wallet is needed here.
+replayArchive = (record,pin) ->
+  fields record,['schema','version','coin','proof','current','rate','expires','story','icon']
+  unless record.schema is 1 and checksum(record) is pin
+    panic make Error 'Archive changed. Compare with your separately saved pin.'
+  {proof,current,rate,expires} = record
+  coin = normalize record.coin
+  {issuer,treasury,transaction,ledger,checkedAtLedger} = proof
+  {code,policy,issue,site} = coin
+  intent = {issuer,distributor:treasury,code,issue,policy,current,rate,expires}
+  locked = policy is 'limited-edition'
+  limit = BigInt(rate) * BigInt(if locked then 2 otherwise 1)
+  unless proof.network is 'mainnet' and proof.domain is site and not reserved(site) and proof.code is code and proof.issue is issue and proof.locked is locked and policy isnt 'undecided' and issuer isnt treasury and proof.administrator is issuer and proof.contract is asset(code,issuer).contractId(Networks.PUBLIC) and Number.isSafeInteger(ledger) and ledger > 0 and Number.isSafeInteger(checkedAtLedger) and checkedAtLedger >= ledger and BigInt(positiveUnits(proof.feeXlm)) <= limit and inspect(construct(intent),intent) is transaction
+    panic make Error 'Archived payment does not agree with its opening.'
+  icon = artwork Buffer.from(record.icon,'base64')
+  prose = storyText Buffer.from(record.story,'base64'),coin
+  bundle = {domain:site,issuer:issuer,sample:no,files:{'penny/coin.png':icon}}
+  renderOpening coin,bundle,prose,proof
+  {bundle,entry:{intent,digest:transaction,before:ledger - 1}}
+
+# Explicit read adapters only. Compare both transaction readers against
+# the recorded ledger and fee. A site outage is a separate observation.
+recheckArchive = (record,pin,readers) ->
+  {entry,bundle} = replayArchive record,pin
+  {proof} = record
+  payment = 'unavailable'
+  attempt
+    observation = waitForIt inclusion(entry,readers,proof.ledger)
+    payment = if observation.fee is proof.feeXlm then 'matched' otherwise 'fee-mismatch'
+  onFail error
+    payment = 'unavailable'
+  siteMatches = waitForIt published(bundle,readers.request)
+  {payment,siteMatches,transaction:proof.transaction}
+
+share {archiveRelease,replayArchive,recheckArchive}

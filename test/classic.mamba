@@ -1,0 +1,84 @@
+# Verify the developer surface, role boundaries and fail-closed behavior
+# independently of the CLI and network adapter.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {Asset} from '@stellar/stellar-sdk/base'
+grab {stellar} from '..'
+accounts = require '../examples/spud/accounts.mamba'
+grab {readProject} from '..'
+grab {readFileSync} from 'node:fs'
+project = readProject readFileSync('examples/spud/penny.mamba','utf8')
+coin = {name:project.name,code:project.code,issue:project.issue}
+{issuer,distributor} = accounts
+client = stellar {network:'testnet'}
+spud = client.asset 'SPUD',issuer
+
+# Network choice must be explicit. Ordinary callers cannot mutate shared
+# drafts or use the rehearsal client as a signing or submission service.
+test 'Only the testnet entry point is supported', ->
+  forEvery options in [undefined,null,{},'testnet',{network:'public'},{network:'mainnet'}]
+    assert.throws (-> stellar(options)),/testnet/
+  assert.ok Object.isFrozen(client)
+  assert.ok Object.isFrozen(client.plan(coin,accounts))
+  assert.equal client.sign,undefined
+  assert.equal client.submit,undefined
+  assert.equal client.fromBaseUnits(client.toBaseUnits('104')),'104'
+
+# Changing the issuer or even a single letter must produce a new asset.
+test 'Issued asset identity is case sensitive and tied to the exact issuer', ->
+  assert.ok not spud.equals(client.asset('spud',issuer))
+  assert.ok not spud.equals(client.asset('SPUD',distributor))
+  assert.equal client.asset('X',issuer).getCode(),'X'
+  assert.equal client.asset('a1B2c3D4e5F6',issuer).getCode(),'a1B2c3D4e5F6'
+  forEvery code in [undefined,1234,'',' SPUD','XLM','xlm','a.b','🪙','abcdef0123456']
+    assert.throws (-> client.asset(code,issuer)),/asset code/
+  forEvery key in [undefined,123,issuer.slice(0,-1) + 'A','S'.repeat(56)]
+    assert.throws (-> client.asset('SPUD',key)),/public Stellar G address/
+
+# The next transaction consumes a sequence. Do not overflow or mutate
+# the snapshot shared by two independently planned previews.
+test 'Sequences stay exact and the next sequence must fit', ->
+  forEvery seq in ['0','9007199254740993','9223372036854775806']
+    snapshot = client.account issuer,seq
+    assert.equal snapshot.accountId(),issuer
+    assert.equal snapshot.sequenceNumber(),seq
+    record = Object.assign {},accounts,{sequence:seq}
+    preview = client.plan coin,record
+    assert.equal client.review(preview,coin,record).sequence,String(BigInt(seq) + BigInt(1))
+    assert.equal record.sequence,seq
+  forEvery seq in [undefined,0,'-1','00','1.1','1e6','9223372036854775807','9'.repeat(20)]
+    assert.throws (-> client.account(issuer,seq)),/sequence/
+
+# A normal transfer may neither create new units nor send them back to
+# the issuer. Zero must not silently turn into a trustline deletion.
+test 'Guard issuer, distributor and recipient roles', ->
+  forEvery token in [null,{},Asset.native()]
+    assert.throws (-> client.trustline(token,distributor,'1')),/issued asset/
+  assert.throws (-> client.trustline(spud,issuer,'1')),/holder/
+  assert.throws (-> client.trustline(spud,distributor,'0')),/positive/
+  assert.throws (-> client.payment(spud,issuer,distributor,'1')),/holder/
+  assert.throws (-> client.payment(spud,distributor,issuer,'1')),/holder/
+  assert.throws (-> client.payment(spud,distributor,distributor,'1')),/different holders/
+  assert.throws (-> client.plan(coin,Object.assign({},accounts,{distributor:issuer}))),/holder/
+
+# Strict shape validation prevents an unsupported policy looking approved.
+test 'Refuse unsupported promises, malformed projects and empty issues', ->
+  forEvery input in [null,'SPUD',{},Object.assign({},coin,{maximum:'104'}),{name:'A',code:'SPUD',supply:'104'}]
+    assert.throws (-> client.plan(input,accounts)),/fields/
+  forEvery input in [null,'   ']
+    assert.throws (-> client.plan(Object.assign({},coin,{name:input}),accounts)),/name/
+  assert.throws (-> client.plan(Object.assign({},coin,{issue:'0.0000000'}),accounts)),/positive/
+  assert.throws (-> client.plan(coin,{})),/fields/
+  assert.throws (-> client.review({},coin,accounts)),/fields/
+  lookalike = make Asset 'XLM',issuer
+  assert.throws (-> client.trustline(lookalike,distributor,'1')),/reserves XLM/
+
+# Review reads inert data only. A getter could otherwise change an input
+# between comparison and decoding and bypass the intended comparison.
+test 'Reject getters without executing them and reject hidden policy fields', ->
+  draft = Object.assign {},client.plan(coin,accounts)
+  Object.defineProperty draft,'xdr',{get:(-> panic make Error 'must not be read')}
+  assert.throws (-> client.review(draft,coin,accounts)),/fields/
+  hidden = Object.assign {},coin
+  Object.defineProperty hidden,'lockIssuer',{value:yes}
+  assert.throws (-> client.plan(hidden,accounts)),/fields/

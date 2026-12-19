@@ -1,0 +1,66 @@
+# 104 Stupid Coins, episodes 53–104. Fictional EVM contracts exercise a
+# different question. Could a privileged party change the code later?
+# Use the reviewed deployment facts in fixtures.mamba, never a ticker lookup.
+grab {evm} from './fixtures'
+
+share [
+  # 53–65 · The same initial distribution can leave different powers behind.
+  evm 'Code Come Up Lab','1000000',18,'1000000000000000000000000','direct','match','closed'
+  evm 'Lab with a Trapdoor','1000000',18,'1000000000000000000000000','proxy','match','changeable'
+  evm 'Printer in the Basement','1000000',18,'1000000000000000000000000','minter','match','retained'
+  evm 'Unopened Envelope','1000000',18,'1000000000000000000000000','opaque','match','unknown'
+  evm 'Council of Cats','9',18,'9000000000000000000','proxy','match','changeable'
+  evm 'The Costume Party','9',18,'9000000000000000001','proxy','mismatch','changeable'
+  evm 'Hundred Dollar Hamster','100',6,'100000000','minter','match','retained'
+  evm 'Still Minting at Midnight','0',0,'0','minter','match','retained'
+  evm 'One Way Turnstile','42',0,'42','direct','match','closed'
+  evm 'The Spare Key','42',0,'43','minter','mismatch','retained'
+  evm 'Contract in a Trench Coat','42',0,'42','opaque','match','unknown'
+  evm 'Grand Opening Sale','12',6,'1200000','direct','mismatch','closed'
+  evm 'Infinite Pancake Club','12',6,'12000000','proxy','match','changeable'
+
+  # 66–78 · Six decimals are a choice. Eighteen are a choice too.
+  evm 'Six Figure Snail','1',6,'1000000','direct','match','closed'
+  evm 'The Eighteenth Hole','1',18,'1000000','direct','mismatch','closed'
+  evm 'A Tiny Tuba','0.000000000000000001',18,'1','opaque','match','unknown'
+  evm 'A Tuba Too Many','0.000000000000000001',18,'2','minter','mismatch','retained'
+  evm 'Pizza by the Slice','0.125',3,'125','proxy','match','changeable'
+  evm 'Twelve Angry Decimals','0.010000000001',12,'10000000001','direct','match','closed'
+  evm 'Bodega Breakfast','4.99',6,'4990000','minter','match','retained'
+  evm 'Diner After Dark','4.990',3,'499','opaque','mismatch','unknown'
+  evm 'Library Late Fees','0.10',18,'100000000000000000','direct','match','closed'
+  evm 'Socks by the Pair','2',2,'2','proxy','mismatch','changeable'
+  evm 'Moonlight Mileage','10.01',4,'100100','direct','match','closed'
+  evm 'Millionth Monkey','0.000001',6,'0','minter','mismatch','retained'
+  evm 'Tiny Planet Tax','0.0000001',7,'10','opaque','mismatch','unknown'
+
+  # 79–91 · Beyond SPL's integer limit, then to the last ERC-20 base unit.
+  evm 'Across the Sixty Four Bit Line','18446744073709551616',0,'18446744073709551616','direct','match','closed'
+  evm 'Two to the Eightieth','1208925819614629174706176',0,'1208925819614629174706175','minter','mismatch','retained'
+  evm 'Quintillion Quarters','1000000000000000000',2,'100000000000000000000','proxy','match','changeable'
+  evm 'Invisible Rounding Error','9007199254740993',0,'9007199254740992','opaque','mismatch','unknown'
+  evm 'Galaxy Sized Gumball','1000000000000000000000000',0,'1000000000000000000000000','minter','match','retained'
+  evm 'Space Elevator','0.000000000000000000000000000001',30,'1','direct','match','closed'
+  evm 'Thirty Place Tie','0.000000000000000000000000000009',30,'10','proxy','mismatch','changeable'
+  evm 'Centuries of Change','0',100,'1','opaque','mismatch','unknown'
+  evm 'Last Stop Uint256','115792089237316195423570985008687907853269984665640564039457584007913129639935',0,'115792089237316195423570985008687907853269984665640564039457584007913129639935','direct','match','closed'
+  evm 'One Beyond Infinity','0',0,'115792089237316195423570985008687907853269984665640564039457584007913129639936','proxy','unknown','changeable'
+  evm 'Endless Zeros','0',255,'0','minter','match','retained'
+  evm 'Not Quite a Whole','0.999999999999999999',18,'1000000000000000000','direct','mismatch','closed'
+  evm 'The Fraction That Survived','1.000000000000000001',18,'1000000000000000001','direct','match','closed'
+
+  # 92–104 · Testimony about the code is only as strong as its evidence.
+  evm 'Trust Me Bro','100',0,'100','direct','match','unknown',{reviewed:no}
+  evm 'Unknown Upgrade Path','3',0,'3','direct','match','unknown',{reviewed:yes,upgradeable:null}
+  evm 'Mystery Constructor','3',0,'2','direct','mismatch','unknown',{reviewed:yes,issuance:'other'}
+  evm 'The Missing Method','33',0,'33','direct','unknown','closed',{decimals:undefined}
+  evm 'Zero Is a Number','0',0,0,'minter','unknown','retained'
+  evm 'Ghost of Another Chain','104',2,'10400','opaque','unknown','unknown',{network:'solana-devnet'}
+  evm 'Clone with the Same Ticker','10',0,'10','opaque','unknown','unknown',{asset:'demo:clone'}
+  evm 'Two Decimal Disguise','1',2,'100','proxy','mismatch','changeable',{decimals:0}
+  evm 'Same Display Different Promise','1',2,'1000','direct','mismatch','closed',{decimals:3}
+  evm 'Null Island','1',18,null,'proxy','unknown','changeable'
+  evm 'Unreviewed Proxy','8',0,'8','opaque','match','unknown',{reviewed:no,upgradeable:yes}
+  evm 'Two Ways to Print','8',0,'8','minter','match','retained',{upgradeable:yes}
+  evm 'The Potato Returns','104',2,'10400','direct','match','closed'
+]

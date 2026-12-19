@@ -1,0 +1,121 @@
+# A read-only release review with a real reject path. This screen has
+# no approval action. A script may ask for JSON instead of a decision.
+grab {terminal} from './terminal'
+grab {requestPair} from './wallet-ui'
+grab {exampleRelease,previewRelease,checkRelease} from './release'
+grab {resolve} from 'node:path'
+grab {load} from './storage'
+grab {readProject} from './project'
+
+titles = {gift:'Treasury gift',setup:'Treasury trustline',consent:'Issuer authorization',domain:'Bind the home domain',issue:'Issue to the treasury',later:'Later gift · separate approval'}
+
+# Use the decoded payment amount, trustline limit or settings for every
+# operation. The transaction source is also displayed as the fee payer.
+effect = (op) ->
+  if op.type is 'payment'
+    return 'Pay ' + op.amount + ' ' + op.code + ' to ' + op.destination
+  if op.type is 'changeTrust'
+    return 'Accept up to ' + op.limit + ' ' + op.code + ' from this issuer.'
+  if op.type is 'setTrustLineFlags'
+    return 'Authorize full payments for ' + op.trustor
+  if op.homeDomain
+    return 'Set the issuer home domain to ' + op.homeDomain + '.'
+  'Disable the master key. Weight ' + op.masterWeight + ' · low, medium, high thresholds ' + op.thresholds.join('/')
+
+# A passing comparison still cannot prove final supply or signing power.
+showRelease = (ui,report) ->
+  {costs,controls} = report
+  origin = if report.source is 'sample' then 'FICTIONAL EXAMPLE' otherwise 'TESTNET READ'
+  ui.say '\n  ' + ui.gold('PENNY   /   ' + origin + '   /   EXPIRED · UNSIGNED')
+  ui.say '  ' + report.name + ' · ledger ' + costs.ledger
+  ui.say '  Proposed issue · ' + costs.issue + ' ' + costs.code + ' to ' + (costs.allocation or 'unlabeled treasury')
+  ui.say '  Issuer    ' + costs.issuer.address
+  ui.say '  Treasury  ' + costs.distributor.address
+  ui.say '  Release fees ' + costs.estimatedFeesXlm + ' XLM · extra reserve ' + costs.addedReserveXlm + ' XLM'
+  ui.say '  Fees by payer · issuer ' + costs.issuer.estimatedFeesXlm + ' XLM · treasury ' + costs.distributor.estimatedFeesXlm + ' XLM · activation ' + costs.activation.estimatedFeesXlm + ' XLM'
+  ui.say '  Each step stands alone. Earlier changes could remain if a later step fails.'
+  unless report.transactions.length
+    ui.say '  No envelopes built. Resolve the holds below and refresh the quote.'
+  forEvery step,i in report.transactions
+    ui.say '\n  ' + ui.gold((i + 1) + '  ' + titles[step.phase])
+    ui.say '  Payer ' + step.source
+    ui.say '  Sequence ' + step.sequence + ' · fee ' + step.feeStroops + ' stroops'
+    forEvery op in step.operations
+      ui.say '  → ' + effect(op)
+    ui.say '  Hash ' + step.digest
+  if report.later
+    ui.say '  Later request · ' + report.later.amount + ' ' + costs.code + ' to ' + report.later.recipient
+    ui.say '  After the separate gift, ' + report.later.remaining + ' ' + costs.code + ' of this batch would remain.'
+    ui.say '  Additional fee · ' + report.later.feeStroops + ' stroops. Recipient setup excluded.'
+  ui.say '\n  ' + ui.gold('WHO CAN ISSUE MORE?   /   FIXED SUPPLY UNVERIFIED')
+  if costs.lockRequested
+    ui.say '  Requested lock · issuance and master-key removal must succeed together.'
+    ui.say '  Permanent loss of control could strand ' + costs.issuerBalanceAtRiskXlm + ' XLM and prevent domain changes.'
+  otherwise
+    ui.say '  No lock proposed. Authorized issuer signers may still issue more.'
+  if controls.signer
+    ui.say '  Current master weight ' + controls.signer.master + ' · thresholds ' + controls.signer.thresholds.join('/')
+    forEvery entry in controls.signer.alternate
+      ui.say '  Additional signer ' + entry.key + ' · weight ' + entry.weight
+  ui.say '  Stellar Asset Contract ' + controls.sac.contract
+  ui.say '  Administrator · ' + (controls.sac.admin or 'unknown')
+  forEvery reason in report.holds
+    ui.say '  ! ' + reason
+  ui.say '\n  No transaction submitted. No wallet change.'
+
+# Live reads require a deliberate mode, two public wallets and optional
+# separate transfer intent. The default menu selection rejects the quote.
+releaseGuide = (ui,coin,io,mode,json) ->
+  guided = not mode
+  if guided
+    choice = waitForIt ui.choose 'Preview every consequence',['Offline example','Read testnet accounts and simulate admin()','Back']
+    return 0 if choice is 2
+    mode = if choice is 0 then '--sample' otherwise '--testnet'
+  if mode is '--sample'
+    data = exampleRelease coin
+    report = previewRelease coin,data.pair,data.snapshot,data.gift
+  otherwise
+    ui.say '  Penny also sends the public issuer and asset contract to Stellar testnet RPC for an admin check.'
+    pair = waitForIt requestPair(ui,coin)
+    destination = waitForIt ui.ask 'Optional later recipient · public G address or Enter to skip'
+    gift = null
+    if destination
+      amount = waitForIt ui.ask 'Amount from this batch to give later'
+      gift = {recipient:destination,amount:amount}
+    report = waitForIt checkRelease(coin,pair,gift,io.fetch)
+  if json
+    io.stdout.write JSON.stringify(report) + '\n'
+    return 0
+  showRelease ui,report
+  if guided or io.stdin.isTTY
+    decision = waitForIt ui.choose 'Finish review',['Reject quote','Close without approval']
+    if decision is 0
+      ui.say '  Quote rejected. Nothing signed or saved.'
+      return 3
+  0
+
+# Keep prompts off stdout when piping the machine-readable report.
+releaseCommand = (args,io) ->
+  flags = args.filter (arg) -> arg.startsWith('-')
+  paths = args.filter (arg) -> not arg.startsWith('-')
+  json = flags.includes '--json'
+  modes = flags.filter (arg) -> arg isnt '--json'
+  if flags.includes('--fixed')
+    io.stderr.write 'Fixed supply unverified. An unsigned proposal cannot establish a supply cap.\n'
+    return 2
+  if paths.length > 1 or modes.length > 1 or json and (modes.length isnt 1 or flags.length isnt 2) or modes.length and modes[0] not in ['--sample','--testnet']
+    io.stderr.write 'Use penny consequences [folder] [--sample | --testnet] [--json]\n'
+    return 2
+  draft = load resolve(paths[0] or '.')
+  if draft is null
+    panic make Error 'No penny.mamba here. Open a saved project or run penny new <folder>.'
+  coin = readProject draft
+  output = if json then io.stderr otherwise io.stdout
+  ui = terminal io.stdin,output,not Object.hasOwn(io.env,'NO_COLOR')
+  attempt
+    status = waitForIt releaseGuide(ui,coin,io,modes[0],json)
+    return status
+  regardless
+    ui.close()
+
+share {showRelease,releaseCommand,releaseGuide,effect,titles}

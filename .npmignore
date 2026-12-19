@@ -1,0 +1,12 @@
+.penny/
+.env
+.env.*
+secrets.mamba
+*.pem
+*.key
+*.keys
+*.log
+*.tgz
+coverage/
+legacy/
+test/

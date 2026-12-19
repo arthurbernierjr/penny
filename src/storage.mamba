@@ -1,0 +1,46 @@
+# Only penny.mamba is managed. Reject non-regular files, read at most
+# 8193 bytes, and leave unrelated applications and existing files alone.
+grab {openSync,readSync,closeSync,fstatSync,constants,writeFileSync,renameSync,linkSync,unlinkSync,mkdirSync} from 'node:fs'
+grab {randomUUID} from 'node:crypto'
+grab {join} from 'node:path'
+
+# load(dir) distinguishes a missing draft from an empty or malformed one.
+# O_NOFOLLOW prevents a project symlink from exposing another file.
+load = (dir) ->
+  path = join dir,'penny.mamba'
+  attempt
+    fd = openSync path,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+  onFail error
+    return null if error.code is 'ENOENT'
+    panic make Error 'Cannot open penny.mamba. Check permissions and avoid symlinks.'
+  attempt
+    unless fstatSync(fd).isFile()
+      panic make Error 'penny.mamba must be a regular file.'
+    buffer = Buffer.alloc 8193
+    bytes = readSync fd,buffer,0,8193,0
+    panic make RangeError 'Keep penny.mamba within 8192 bytes.' if bytes > 8192
+    decoder = make TextDecoder 'utf-8',{fatal:yes}
+    decoder.decode buffer.subarray(0,bytes)
+  regardless
+    closeSync fd
+
+# save(dir, previous, text) stages a complete file in the same directory.
+# Link on creation so a racing creator cannot be overwritten. On edits
+# compare the original immediately before an atomic rename.
+save = (dir,previous,text) ->
+  mkdirSync dir,{recursive:yes}
+  path = join dir,'penny.mamba'
+  stage = join dir,'.penny-' + randomUUID() + '.tmp'
+  writeFileSync stage,text,{flag:'wx',mode:384}
+  attempt
+    if load(dir) isnt previous
+      panic make Error 'penny.mamba changed during review. Reopen the project before saving.'
+    if previous is null
+      linkSync stage,path
+    otherwise
+      renameSync stage,path
+      stage = null
+  regardless
+    unlinkSync stage if stage
+
+share {load,save}

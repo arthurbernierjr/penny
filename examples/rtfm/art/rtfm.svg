@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240">
+<title>I Read the Docs</title>
+<g stroke="#251928" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
+<circle cx="120" cy="125" r="108" fill="#117984"/>
+<circle cx="120" cy="116" r="106" fill="#72dfdc"/>
+<circle cx="120" cy="116" r="95" stroke="#117984" stroke-width="3.5" stroke-dasharray="1 8.948" fill="none"/>
+<path d="M120 87Q85 65 48 77v92q35-12 72 10 37-22 72-10V77q-37-12-72 10Z" fill="#fffbea"/><path d="M120 88v87M68 101l31 7m-31 12 31 7m-31 12 20 5"/><path d="M145 74v66l14-12 13 7V70Z" fill="#ff8569"/>
+</g></svg>

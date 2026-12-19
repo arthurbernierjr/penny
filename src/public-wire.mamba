@@ -1,0 +1,57 @@
+# Build a single unsigned public transaction without transport or signing.
+# Check the initial payment and optional issuer lock against typed XDR.
+grab {Networks,TransactionBuilder,Operation,xdr,decodeAddressToMuxedAccount} from '@stellar/stellar-sdk/base'
+grab {account,asset} from './classic'
+grab {positiveUnits} from './amount'
+
+# Production construction uses the SDK's high-level transaction builder.
+# The treasury already has room for the batch. No funding, trades, gifts,
+# memos, fee bumps or setup instructions can join this transaction.
+construct = (intent) ->
+  {issuer,distributor,code,issue,policy,current,rate,expires} = intent
+  builder = make TransactionBuilder account(issuer,current),{networkPassphrase:Networks.PUBLIC,fee:rate,timebounds:{minTime:0,maxTime:expires}}
+  builder.addOperation Operation.payment({asset:asset(code,issuer),destination:distributor,amount:issue})
+  if policy is 'limited-edition'
+    builder.addOperation Operation.setOptions({masterWeight:0,lowThreshold:1,medThreshold:1,highThreshold:1})
+  builder.build().toXDR()
+
+# Use typed XDR directly for the second implementation. Byte equality of
+# the entire envelope also covers optional fields the UI doesn't display.
+inspect = (encoded,intent) ->
+  {issuer,distributor,code,issue,policy,current,rate,expires} = intent
+  payment = make xdr.PaymentOp {
+    destination:decodeAddressToMuxedAccount(distributor)
+    asset:asset(code,issuer).toXdrObject()
+    amount:BigInt(positiveUnits(issue))
+  }
+  ops = [make xdr.Operation({sourceAccount:null,body:xdr.OperationBody.payment(payment)})]
+  if policy is 'limited-edition'
+    options = make xdr.SetOptionsOp {
+      inflationDest:null
+      clearFlags:null
+      setFlags:null
+      masterWeight:0
+      lowThreshold:1
+      medThreshold:1
+      highThreshold:1
+      homeDomain:null
+      signer:null
+    }
+    ops.push make xdr.Operation({sourceAccount:null,body:xdr.OperationBody.setOptions(options)})
+  bounds = make xdr.TimeBounds {minTime:BigInt(0),maxTime:BigInt(expires)}
+  body = make xdr.Transaction {
+    sourceAccount:decodeAddressToMuxedAccount(issuer)
+    fee:Number(rate) * ops.length
+    seqNum:BigInt(current) + BigInt(1)
+    cond:xdr.Preconditions.precondTime(bounds)
+    memo:xdr.Memo.memoNone()
+    operations:ops
+    ext:xdr.TransactionExt.v0()
+  }
+  envelope = make xdr.TransactionV1Envelope {tx:body,signatures:[]}
+  unless xdr.TransactionEnvelope.envelopeTypeTx(envelope).toXDR('base64') is encoded
+    panic make Error 'The public transaction differs from the reviewed terms.'
+  tx = TransactionBuilder.fromXDR encoded,Networks.PUBLIC
+  Buffer.from(tx.hash()).toString('hex')
+
+share {construct,inspect}

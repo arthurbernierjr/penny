@@ -1,0 +1,64 @@
+# Verify the two directions of the Stellar domain link independently.
+# Compare the advertised currency with our local public build. Never follow
+# an image URL from a remote TOML or accept a redirect to a different host.
+grab {isDeepStrictEqual} from 'node:util'
+grab {parse} from 'smol-toml'
+grab {Networks} from '@stellar/stellar-sdk/base'
+grab {site} from './site'
+grab {getJson,horizon} from './testnet'
+
+# Read with a deadline and stop as soon as the streaming limit is reached,
+# even if a server omits Content-Length or streams a compressed response.
+retrieve = (request,url,type,limit) ->
+  response = waitForIt request url,{signal:AbortSignal.timeout(8000),redirect:'error'}
+  headers = response.headers
+  unless response.status is 200 and headers.get('content-type')?.split(';')[0].trim().toLowerCase() is type
+    panic make Error 'Expected HTTP 200 and ' + type + ' from ' + url
+  if type is 'text/plain' and headers.get('access-control-allow-origin') isnt '*'
+    panic make Error 'Serve stellar.toml with Access-Control-Allow-Origin: *'
+  reader = response.body.getReader()
+  chunks = []
+  size = 0
+  loop
+    part = waitForIt reader.read()
+    break if part.done
+    size += part.value.byteLength
+    if size > limit
+      waitForIt reader.cancel()
+      panic make Error 'Oversized site response from ' + url
+    chunks.push part.value
+  Buffer.concat chunks
+
+# Existing sites may list other currencies. Require exactly one matching
+# entry, including its test status, with no conflicting extra promises.
+verifySite = (folder,project,issuer,request = globalThis.fetch) ->
+  bundle = site folder,project,issuer,'existing'
+  if bundle.sample
+    panic make Error 'Use your own public testnet issuer for a domain check.'
+  base = 'https://' + bundle.domain
+  expected = parse(bundle.files['.well-known/stellar.toml']).CURRENCIES[0]
+  bytes = waitForIt retrieve(request,base + '/.well-known/stellar.toml','text/plain',100000)
+  decoder = make TextDecoder 'utf-8',{fatal:yes}
+  actual = parse decoder.decode(bytes)
+  unless Array.isArray(actual.CURRENCIES)
+    panic make Error 'Add the generated CURRENCIES entry to stellar.toml.'
+  matches = actual.CURRENCIES.filter (row) -> row.code is expected.code and row.issuer is issuer
+  unless isDeepStrictEqual(matches,[expected])
+    panic make Error 'Review the issuer, code, status and image. Expected one exact draft entry in stellar.toml.'
+  icon = waitForIt retrieve(request,expected.image,'image/png',2097152)
+  unless icon.equals(bundle.files['penny/coin.png'])
+    panic make Error 'Replace the hosted PNG with the reviewed export.'
+  network = waitForIt getJson(request,horizon + '/',{})
+  unless network.network_passphrase is Networks.TESTNET
+    panic make Error 'Cannot confirm the issuer network. Use Stellar testnet.'
+  result = waitForIt getJson(request,horizon + '/accounts/' + issuer,{},yes)
+  if result.row and result.row.account_id isnt issuer
+    panic make Error 'Unexpected testnet issuer response.'
+  if not Number.isSafeInteger(result.ledger) or result.ledger <= 0
+    panic make Error 'Missing issuer ledger. Refresh Stellar testnet.'
+  if result.row?.home_domain and not /^[a-zA-Z0-9.-]{1,32}$/.test(result.row.home_domain)
+    panic make Error 'The issuer has an unexpected home domain. Review its settings before continuing.'
+  current = result.row?.home_domain or ''
+  {domain:bundle.domain,issuer:issuer,observed:current,linked:current is bundle.domain,active:Boolean(result.row),ledger:result.ledger}
+
+share {verifySite,retrieve}

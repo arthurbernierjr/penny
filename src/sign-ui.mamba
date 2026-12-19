@@ -1,0 +1,115 @@
+# Manual external-wallet bridge. Keep keys on the user's device.
+# Review and submission require two separate affirmative choices.
+grab {resolve} from 'node:path'
+grab {terminal} from './terminal'
+grab {requestPair} from './wallet-ui'
+grab {titles,effect} from './release-ui'
+grab {readProject} from './project'
+grab {load} from './storage'
+grab {give} from './gift'
+grab {signNext} from './signing'
+grab {recover} from './settlement'
+grab {history} from './journal'
+
+# Present the same body the wallet must sign, with a warning that the
+# following handoff reserves this request even if the terminal closes.
+bridge = (ui) ->
+  review = (step) ->
+    ui.say '\n  ' + ui.gold('PENNY   /   TESTNET   /   ' + titles[step.phase])
+    ui.say '  Asset ' + step.code + ' · issuer ' + step.issuer
+    ui.say '  Source ' + step.source + ' · sequence ' + step.sequence
+    ui.say '  Fee ceiling ' + step.feeStroops + ' stroops · expires ' + (make Date(step.expires * 1000)).toISOString()
+    forEvery op in step.operations
+      ui.say '  → ' + effect(op)
+    if step.phase is 'issue' and step.operations.length > 1
+      ui.say '  ! This can permanently disable the issuer and strand ' + step.lockRiskXlm + ' XLM.'
+    forEvery reason in step.warnings
+      ui.say '  ! ' + reason
+    ui.say '  Transaction hash ' + step.digest
+    ui.say '  After wallet handoff, any interruption holds this request for investigation.'
+    choice = waitForIt ui.choose 'Ready for a signing-only wallet?',['Stop here','Reserve and show unsigned XDR']
+    if choice is 1 then step.digest otherwise null
+  sign = (step) ->
+    ui.say '  Use a wallet in sign-only mode. Do not broadcast from the wallet.'
+    ui.say '  Confirm the source, operations, fee, expiry and hash on testnet.'
+    ui.say '  Network passphrase · ' + step.passphrase
+    ui.say '  Unsigned XDR'
+    ui.say step.xdr
+    waitForIt ui.signedInput()
+  submit = (step) ->
+    ui.say '  Verified testnet signature for ' + step.digest
+    if waitForIt ui.confirm('SEND TESTNET') then step.digest otherwise null
+  {review:review,sign:sign,submit:submit}
+
+# The reason codes remain stable for SDK callers. Translate them for a
+# creator who may be recovering from a disconnected terminal.
+explanation = {
+  'wallet-only':'Penny never reached submission. Check the signing wallet for independent activity.'
+  'not-found':'Submission was possible. The provider has no matching record yet.'
+  network:'The provider did not confirm Stellar testnet.'
+  evidence:'The response did not prove the saved transaction.'
+  unreachable:'The ledger lookup could not be completed.'
+  submission:'The provider did not acknowledge this exact transaction.'
+  interrupted:'The connection ended before a receipt arrived.'
+  signature:'The wallet response did not match the request. Penny did not send it.'
+  declined:'You held the signed transaction. Penny did not send it.'
+  stale:'The quote expired or changed. Penny did not send it.'
+  handoff:'Signing or the final check stopped. Penny did not send it.'
+}
+
+# A held request never reports success. Recovery looks up the saved
+# digest even when the project was edited after the interrupted send.
+showResult = (ui,result) ->
+  if result.status is 'empty'
+    ui.say '  No local testnet request. Check the original project folder.'
+    return 3
+  ui.say '  ' + result.code + ' · ' + titles[result.phase] + ' · ' + result.digest
+  if result.status is 'confirmed'
+    ui.say '  Confirmed on testnet in ledger ' + result.ledger + '.'
+    return 0
+  if result.status is 'declined'
+    ui.say '  Declined before wallet handoff. Nothing sent.'
+    return 3
+  if result.status is 'failed'
+    ui.say '  Failed in ledger ' + result.ledger + '. Inspect fees and account state before proceeding.'
+  otherwise
+    ui.say '  Held · ' + explanation[result.reason]
+    action = if result.phase is 'gift' then 'recover-gift' otherwise 'recover'
+    ui.say '  Keep the original folder. Run penny ' + action + ' there to check the hash.'
+  ui.say '  Do not sign again or resend.'
+  3
+
+# Explicit testnet flag for writes. An unresolved request always wins
+# over a new proposal, even if entered via the sign command.
+signCommand = (args,io) ->
+  gift = args[0] is 'gift' or args[0] is 'recover-gift'
+  write = args[0] in ['sign','gift']
+  parts = args.slice 1
+  flags = parts.filter (arg) -> arg.startsWith('-')
+  paths = parts.filter (arg) -> not arg.startsWith('-')
+  if paths.length > 1 or (write and (flags.length isnt 1 or flags[0] isnt '--testnet')) or (not write and flags.length)
+    io.stderr.write 'Use penny sign|gift [folder] --testnet in a terminal or penny recover|recover-gift [folder].\n'
+    return 2
+  folder = resolve(paths[0] or '.')
+  ui = terminal io.stdin,io.stdout,not Object.hasOwn(io.env,'NO_COLOR')
+  attempt
+    log = history folder,gift
+    if not write or (log.last and (gift or log.result?.status isnt 'confirmed' or log.last.phase is 'issue'))
+      result = waitForIt recover(folder,io.fetch,gift)
+    otherwise unless io.stdin.isTTY and io.stdout.isTTY
+      io.stderr.write 'Signing requires an interactive terminal. Use recover or recover-gift for a lookup.\n'
+      return 2
+    otherwise if gift
+      ui.say '  Testnet gift · both public holder addresses go to Horizon. Never paste a secret.'
+      recipient = waitForIt ui.ask 'Recipient G address'
+      quantity = waitForIt ui.ask 'How many tokens from the treasury?'
+      result = waitForIt give(folder,recipient,quantity,bridge(ui),io.fetch)
+    otherwise
+      coin = readProject load(folder)
+      pair = waitForIt requestPair(ui,coin)
+      result = waitForIt signNext(folder,pair,bridge(ui),io.fetch)
+    return showResult ui,result
+  regardless
+    ui.close()
+
+share {signCommand}

@@ -1,0 +1,11 @@
+# Public Penny draft. Keep wallet keys out of this file.
+coin =
+  name: 'Meeting That Could’ve Been a Commit'
+  code: 'SYNC'
+  issue: '270'
+  policy: 'limited-edition'
+  allocation: 'Calendar survivors'
+  image: 'art/sync.png'
+  story: 'story.md'
+  site: 'sync.example'
+share coin

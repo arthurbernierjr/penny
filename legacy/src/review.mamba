@@ -1,0 +1,114 @@
+# Compare a single public promise with one normalized offline observation.
+# A correct balance says nothing about future issuance. Keep the two verdicts
+# independent. Asset IDs are classroom references, never real chain addresses.
+grab {toBaseUnits,fromBaseUnits} from './amount'
+formats = Object.freeze {'solana-devnet':'spl','base-sepolia':'erc20'}
+
+# Reject extra promises instead of silently dropping them. For example,
+# a request to verify tax rules needs an entirely different observation.
+validate = (claim) ->
+  unless claim and typeof claim is 'object' and Object.keys(claim).length is 4 and Object.keys(claim).sort().join('|') is 'asset|decimals|network|units'
+    panic make TypeError 'Supply a claim with exactly network, asset, units and decimals.'
+  unless typeof claim.network is 'string' and Object.hasOwn(formats,claim.network)
+    panic make TypeError 'Use solana-devnet or base-sepolia in this offline lesson.'
+  unless isLabel claim.asset
+    panic make TypeError 'Use a fixture ID such as demo:potato-a.'
+  formats[claim.network]
+
+# Record direct minting separately from the ability to replace code.
+# Neither an administrator's name nor an agent's key can be deduced
+# from supply. 'demo:' names are fictional evidence labels only.
+isLabel = (value) -> typeof value is 'string' and /^demo:[a-z0-9-]{1,48}$/.test(value)
+
+# Original SPL uses null for revocation. A missing key or unsupported
+# program cannot answer the same question. A reviewed ERC-20 fixture
+# has independent findings for code changes and its present mint path.
+powers = (report,format,facts) ->
+  if format is 'spl'
+    return unless facts.program is 'spl-original'
+    report.upgradePath = 'not-applicable'
+    if facts.mintAuthority is null
+      report.mintPath = 'closed'
+    otherwise if isLabel facts.mintAuthority
+      report.mintPath = 'open'
+      report.authority = facts.mintAuthority
+  otherwise
+    return unless facts.reviewed is yes
+    report.mintPath = 'open' if facts.issuance is 'mintable'
+    report.mintPath = 'closed' if facts.issuance is 'constructor-only'
+    report.upgradePath = 'open' if facts.upgradeable is yes
+    report.upgradePath = 'closed' if facts.upgradeable is no
+  if report.mintPath is 'open'
+    report.issuance = 'retained'
+  otherwise if report.upgradePath is 'open'
+    report.issuance = 'changeable'
+  otherwise if report.mintPath is 'closed' and report.upgradePath isnt 'unknown'
+    report.issuance = 'closed'
+  return
+
+# review(claim, observation) returns a fresh JSON-safe report. Missing or
+# unrelated evidence cannot prove a claim. The observation is projected
+# onto own fields so inherited properties never establish permissions.
+review = (claim,observation) ->
+  format = validate claim
+  expected = toBaseUnits claim.units,claim.decimals,format
+  report = {
+    mode: 'offline'
+    network: claim.network
+    asset: claim.asset
+    claimedUnits: claim.units
+    claimedDecimals: claim.decimals
+    expectedBaseUnits: expected
+    supply: 'unknown'
+    mintPath: 'unknown'
+    upgradePath: 'unknown'
+    issuance: 'unknown'
+    reason: 'no-observation'
+  }
+  return report unless observation and typeof observation is 'object' and not Array.isArray(observation)
+  facts = Object.assign Object.create(null),observation
+  unless facts.network is claim.network and facts.asset is claim.asset
+    report.reason = 'unrelated-observation'
+    return report
+  powers report,format,facts
+  unless Number.isInteger(facts.decimals) and facts.decimals >= 0 and facts.decimals <= 255
+    report.reason = 'unknown-decimals'
+    return report
+  attempt
+    report.observedUnits = fromBaseUnits facts.raw,facts.decimals,format
+  onFail error
+    report.reason = 'invalid-base-units'
+    return report
+  report.observedBaseUnits = facts.raw
+  report.observedDecimals = facts.decimals
+  if facts.decimals isnt claim.decimals
+    report.supply = 'mismatch'
+    report.reason = 'different-decimals'
+  otherwise if facts.raw isnt expected
+    report.supply = 'mismatch'
+    report.reason = 'different-supply'
+  otherwise
+    report.supply = 'match'
+    report.reason = 'exact-supply'
+  report
+
+# checkNoMint compares a stated prohibition with explicit classroom evidence
+# linking an actor to one key on the requested asset. It cannot discover
+# other keys, identify a real person, or enforce the prohibition.
+checkNoMint = (claim,observation,actor,link) ->
+  panic make TypeError 'Use a demo actor ID.' unless isLabel actor
+  report = review claim,observation
+  result = {actor,rule:'no-mint',report,comparison:'unknown',basis:'power-unresolved'}
+  if report.issuance is 'closed'
+    result.comparison = 'no-modeled-path'
+    result.basis = 'issuance-paths-closed'
+  otherwise if report.authority
+    result.basis = 'key-control-unproven'
+    return result unless link
+    evidence = Object.assign Object.create(null),link
+    if evidence.actor is actor and evidence.authority is report.authority and evidence.network is report.network and evidence.asset is report.asset
+      result.comparison = 'excess-power'
+      result.basis = 'matching-key-link'
+  result
+
+share {review,checkNoMint}

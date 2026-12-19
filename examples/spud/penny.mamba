@@ -1,0 +1,11 @@
+# Project 001 · public creative brief. Issuance and allocation are intent.
+coin =
+  name: 'Emotional Support Potatoes'
+  code: 'SPUD'
+  issue: '104'
+  policy: 'limited-edition'
+  allocation: 'Goat Cafe treasury'
+  image: 'art/spud.png'
+  story: 'story.md'
+  site: 'spud.example'
+share coin

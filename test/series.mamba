@@ -1,0 +1,54 @@
+# Phase 0 acceptance contract for 104 Stupid Coins. These synthetic events
+# test the counting rules only. A future ledger reader and site verifier
+# must supply independently checked release evidence before any real count.
+grab {test} from 'node:test'
+grab assert from 'node:assert/strict'
+grab {stellar} from '..'
+grab {readProject} from '..'
+grab {readFileSync} from 'node:fs'
+project = readProject readFileSync('examples/spud/penny.mamba','utf8')
+coin = {name:project.name,code:project.code,issue:project.issue}
+accounts = require '../examples/spud/accounts.mamba'
+
+# Count only paired, confirmed release records. A replay is harmless, but
+# an existing episode, code or site cannot be reused for another launch.
+countLaunches = (events) ->
+  episodes = make Map()
+  codes = make Set()
+  sites = make Set()
+  forEvery item in events
+    continue unless item.kind is 'release' and item.network is 'mainnet'
+    continue unless item.issued and item.siteVerified and item.transaction and item.site
+    continue unless item.code and item.issuer and item.metadataIssuer is item.issuer and item.metadataCode is item.code
+    unless Number.isInteger(item.episode) and item.episode >= 1 and item.episode <= 104
+      panic make RangeError 'Unknown episode.'
+    identity = JSON.stringify [item.code,item.issuer,item.site,item.transaction]
+    continue if episodes.get(item.episode) is identity
+    if episodes.has(item.episode) or codes.has(item.code) or sites.has(item.site)
+      panic make Error 'Conflicting episode, asset code or website.'
+    episodes.set item.episode,identity
+    codes.add item.code
+    sites.add item.site
+  episodes.size
+
+# This object is invented evidence for testing an accounting rule. The
+# reserved .invalid address and placeholder hash cannot be real receipts.
+sample = {kind:'release',network:'mainnet',episode:1,code:'SPUD',issuer:accounts.issuer,metadataIssuer:accounts.issuer,metadataCode:'SPUD',issued:yes,siteVerified:yes,site:'https://spud.invalid',transaction:'fictional'}
+
+# The actual offline preview is never eligible. Check incomplete public
+# events separately so a later site retry cannot trigger another launch.
+test 'A preview, website, transfer or test fixture cannot claim a series slot', ->
+  draft = stellar({network:'testnet'}).plan coin,accounts
+  assert.equal countLaunches([draft]),0
+  forEvery patch in [{kind:'test'},{kind:'payment'},{network:'testnet'},{issued:no},{siteVerified:no},{site:''},{transaction:''},{issuer:''},{code:''},{metadataIssuer:accounts.distributor},{metadataCode:'FAKE'}]
+    assert.equal countLaunches([Object.assign({},sample,patch)]),0
+
+# A fresh website and asset may claim the next ID. Retries cannot
+# increase the count and a duplicate episode cannot be reassigned.
+test 'A verified release counts once and duplicate identities stop the count', ->
+  second = Object.assign {},sample,{episode:2,code:'OTHER',metadataCode:'OTHER',site:'https://second.invalid',transaction:'second'}
+  assert.equal countLaunches([sample,sample,second]),2
+  forEvery patch in [{episode:1},{code:'SPUD',metadataCode:'SPUD'},{site:sample.site}]
+    assert.throws (-> countLaunches([sample,Object.assign({},second,patch)])),/Conflicting/
+  forEvery id in [0,105,1.5]
+    assert.throws (-> countLaunches([Object.assign({},sample,{episode:id})])),RangeError
