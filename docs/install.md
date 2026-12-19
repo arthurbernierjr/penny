@@ -4,11 +4,11 @@ Goat Cafe wants to receive 104 Emotional Support Potatoes. Before you open a wal
 
 ## Get the CLI
 
-Start in an empty directory with Node 24 or newer and npm. These examples use a POSIX shell. The first install may need a connection for dependencies. Point npm to the downloaded file. Once installed, the exercise runs offline.
+Start in an empty directory with Node 24 or newer and npm. These examples use a POSIX shell. The first install may need a connection for dependencies. Install the published beta in this folder. Once installed, the exercise runs offline.
 
 ```sh
 npm init -y
-npm install --ignore-scripts /path/to/codecomeup-penny-0.1.0-beta.1.tgz
+npm install --ignore-scripts @codecomeup/penny@beta
 penny=./node_modules/.bin/penny
 examples=node_modules/@codecomeup/penny/examples
 "$penny" --version

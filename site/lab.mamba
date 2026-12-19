@@ -1,0 +1,52 @@
+# Compare real SDK previews from the ten pinned examples. All math runs
+# during the build, including the validation of the separate one-unit gift.
+# The browser switches panels and cannot submit a transaction.
+grab {stellar} from '@codecomeup/penny'
+grab {section,div,p,strong,button,img,span,a,h2} from '@codecomeup/kofu/view'
+client = stellar {network:'testnet'}
+
+# Render the opening and later balances as one equation. A zero treasury
+# is a particularly useful result for PLATE and SEMI.
+balance = (quantity,holder) ->
+  div ->
+    strong quantity
+    span holder
+
+panel = (row) ->
+  {coin,code,folder} = row
+  {pair,snapshot,gift} = client.exampleRelease coin
+  report = client.previewRelease coin,pair,snapshot,gift
+  checked = client.reviewRelease report,coin,pair,snapshot,gift
+  base = '/examples/' + folder + '/'
+  div '.balances',{id:'out-' + folder}, ->
+    p '.balanceTitle',coin.name + ' · ' + code
+    div '.equation', ->
+      balance coin.issue,'Issued'
+      span '='
+      balance checked.later.remaining,'Treasury'
+      span '+'
+      balance gift.amount,'Guest'
+    div '.balanceLine', ->
+      span 'Opening fees'
+      strong checked.costs.estimatedFeesXlm + ' XLM'
+    div '.balanceLine', ->
+      span 'Issuer policy'
+      strong if checked.costs.lockRequested then 'Lock requested' otherwise 'Can issue more'
+    a {href:base + 'receipt/'},'Inspect ' + code + ' receipt →'
+
+# All panels remain readable as a list without client scripting.
+lab = (rows) ->
+  section '#compare.lab', ->
+    p '.eyebrow','Interactive rehearsal'
+    h2 'Give one away'
+    p 'Pick a coin to see who holds the batch after a one-token gift. Try PLATE, then compare the opening fees for AUNTIE and CORD.'
+    div '.picker',{'aria-label':'Choose a practice token',role:'group'}, ->
+      forEvery row in rows
+        button {'aria-controls':'out-' + row.folder,'aria-label':row.code,'aria-pressed':'false',title:row.coin.name}, ->
+          img {src:'/examples/' + row.folder + '/penny/coin.png',alt:'',width:54,height:54}
+    div {'aria-live':'polite'}, ->
+      forEvery row in rows
+        panel row
+    p '.labnote','Fictional balances. Opening fees exclude the later gift and the reserve. Nothing is signed or sent.'
+
+share {lab}

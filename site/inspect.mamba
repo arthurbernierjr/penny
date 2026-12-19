@@ -1,0 +1,25 @@
+# Inspection of the current build before packaging.
+grab {tmpdir} from 'node:os'
+grab {mkdtempSync} from 'node:fs'
+grab {join} from 'node:path'
+grab {chromium} from 'playwright'
+grab {server} from './serve.mamba'
+grab {once} from 'node:events'
+shots = mkdtempSync join(tmpdir(),'penny-shots-')
+console.log shots
+host = server()
+host.listen 0,'127.0.0.1'
+waitForIt once(host,'listening')
+base = 'http://127.0.0.1:' + host.address().port
+browser = waitForIt chromium.launch()
+attempt
+  page = waitForIt browser.newPage {reducedMotion:'reduce'}
+  page.on 'pageerror',(err) -> console.log err.message
+  forEvery [name,url,width,height] in [['home','/',1320,940],['mobile','/',390,842],['install','/docs/install/',1320,900],['phone','/docs/recovery/',375,870],['coins','/examples/',1220,880],['compare','/examples/#compare',1220,880]]
+    waitForIt page.setViewportSize {width,height}
+    waitForIt page.goto base + url
+    waitForIt page.evaluate (-> document.fonts.ready)
+    waitForIt page.screenshot {path:join(shots,name + '.png')}
+regardless
+  waitForIt browser.close()
+  host.close()

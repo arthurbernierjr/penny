@@ -2,15 +2,17 @@
 
 Goat Cafe wants 104 Emotional Support Potatoes. Your job is to answer three questions. Can the cafe receive them? Can the issuer make potato 105? What would you do if the website failed just after the payment?
 
-If you installed a tarball, begin with the [installed CLI exercise](install.md). The local preview servers in this longer workshop require the source checkout.
+If you installed Penny from npm, begin with the [installed CLI exercise](install.md). The local preview servers in this longer workshop require the source checkout.
 
-Use the Penny source checkout with Node 24 or newer. Leave `spud.example` in place. You can complete the entire exercise without a wallet, XLM, a domain or a Stellar provider. Installing dependencies may require internet access. Everything below that step works locally.
+Use the Penny source checkout with Node 24 or newer. The links in this guide open hosted copies of the exercises. To see your own changes, use the address printed by each preview command. Leave `spud.example` in place. You can complete the entire exercise without a wallet, XLM, a domain or a Stellar provider. Installing dependencies may require internet access. Everything below that step works locally.
 
 ## 1. Inspect the order
 
-Run these commands from the Penny project root. If you already have the dependencies installed, start at `npm run build`.
+Start from the directory where you keep projects. Skip the first two lines if you are already in the Penny checkout.
 
 ```sh
+git clone https://github.com/arthurbernierjr/penny.git
+cd penny
 npm ci --ignore-scripts
 npm run build
 ./dist/cli.js review examples/spud

@@ -1,0 +1,32 @@
+# A loopback HTTP host for the static build. The URL must resolve to a
+# generated file. No source files, test keys or project folders are served.
+grab {createServer} from 'node:http'
+grab {readFileSync,readdirSync} from 'node:fs'
+grab {extname,join} from 'node:path'
+types = {html:'text/html; charset=utf-8',js:'text/javascript',css:'text/css',png:'image/png',svg:'image/svg+xml',woff2:'font/woff2',json:'application/json',toml:'text/plain',txt:'text/plain',xml:'application/xml'}
+server = ->
+  files = make Map()
+  walk = (prefix) ->
+    forEvery item in readdirSync(join(__dirname,'dist',prefix),{withFileTypes:yes})
+      file = prefix + item.name
+      if item.isDirectory()
+        walk file + '/'
+      otherwise if item.isFile()
+        files.set '/' + file,readFileSync(join(__dirname,'dist',file))
+  walk ''
+  createServer (req,res) ->
+    name = req.url.split('?')[0]
+    if files.has(name + '/index.html')
+      res.writeHead 308,{Location:name + '/'}
+      return res.end()
+    name += 'index.html' if name.endsWith('/')
+    unless files.has(name) and req.method in ['GET','HEAD']
+      res.writeHead 404,{'Content-Type':'text/plain'}
+      return res.end 'Page not found. Return to / for the Penny guides.'
+    kind = types[extname(name).slice(1)]
+    res.writeHead 200,{'Content-Type':kind,'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"}
+    res.end files.get(name)
+if require.main is module or process.argv[1]?.endsWith('serve.mamba')
+  port = Number(process.env.PORT or 8011)
+  server().listen port,'127.0.0.1',-> console.log 'Penny · http://127.0.0.1:' + port
+share {server}

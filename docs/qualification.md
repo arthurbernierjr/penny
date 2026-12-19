@@ -1,6 +1,6 @@
 # SPUD public launch review
 
-**SPUD is reserved for filming day.** During development, finish the [offline walkthrough](first-run.md) with a hold. The [testnet story](rehearsal.md) ends with a gift. The proposed public issue ends with the entire batch in a single treasury. Nobody has approved a public gift.
+**SPUD is a practice project.** During development, finish the [offline walkthrough](first-run.md) with a hold. The [testnet story](rehearsal.md) ends with a gift. The proposed public issue ends with the entire batch in a single treasury. Nobody has approved a public gift.
 
 ## Read the brief
 

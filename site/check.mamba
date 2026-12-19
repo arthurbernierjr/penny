@@ -1,0 +1,116 @@
+# CI exercises the generated HTML over loopback. Use only the compiled
+# site files, including local fonts, symbols and static Stellar examples.
+grab assert from 'node:assert/strict'
+grab {once} from 'node:events'
+grab {chromium} from 'playwright'
+grab {server} from './serve.mamba'
+grab {readFileSync} from 'node:fs'
+grab {chapters} from './chapters.mamba'
+
+host = server()
+host.listen 0,'127.0.0.1'
+waitForIt once(host,'listening')
+base = 'http://127.0.0.1:' + host.address().port
+browser = waitForIt chromium.launch()
+attempt
+  page = waitForIt browser.newPage {reducedMotion:'reduce',permissions:['clipboard-write','clipboard-read']}
+  page.setDefaultTimeout 4500
+  errors = []
+  page.on 'pageerror',(ex) -> errors.push ex.message
+  page.on 'response',(res) -> errors.push(res.url()) if res.status() >= 400
+  waitForIt page.route '**/*',(request) ->
+    if request.request().url().startsWith(base + '/')
+      return request.continue()
+    errors.push request.request().url()
+    request.abort()
+  pages = ['/','/examples/','/examples/spud/ink/','/examples/spud/practice/']
+  forEvery key in Object.keys(chapters)
+    pages.push '/docs/' + key + '/'
+  forEvery item in JSON.parse(readFileSync('../examples/series.json','utf8'))
+    pages.push '/examples/' + item.folder + '/','/examples/' + item.folder + '/receipt/'
+  assert.equal pages.length,40
+  seen = make Map()
+  links = make Set()
+  scan = ->
+    waitForIt document.fonts.ready
+    forEvery image in document.images
+      continue unless image.hasAttribute('src')
+      image.loading = 'eager'
+      waitForIt image.decode()
+    sel = (tag) -> Array.from document.querySelectorAll(tag)
+    refs = sel('a').map (el) -> el.href
+    ids = sel('[id]').map (el) -> el.id
+    icons = sel('svg.symbol').filter (el) -> el.getClientRects().length and not el.getBBox().width
+    {refs,ids,icons:icons.length,size:document.documentElement.scrollWidth,width:window.innerWidth,h1:sel('h1').length,shots:sel('figure.shot').length}
+  options = 0
+  figures = 0
+  forEvery width in [1440,390,320,820,1100]
+    waitForIt page.setViewportSize {width,height:920}
+    forEvery url in pages
+      waitForIt page.goto base + url
+      attempt
+        data = waitForIt page.evaluate scan
+      onFail error
+        console.log url,errors
+        panic error
+      assert.equal data.h1,1,url
+      assert.equal data.icons,0,url
+      assert.ok data.size <= width,url + ' overflows ' + width + ' by ' + (data.size - width)
+      if width is 1440
+        seen.set url,data.ids
+        if url.startsWith('/docs/')
+          assert.ok data.shots > 0,url
+          figures += data.shots
+          assert.equal (waitForIt page.locator('.diagram').count()),1
+        forEvery href in data.refs
+          links.add href
+        forEvery radio in waitForIt page.locator('#story input[type=radio]').all()
+          waitForIt radio.check()
+          assert.ok waitForIt radio.isChecked()
+          options += 1
+    console.log width,'px ·',pages.length,'routes OK'
+  assert.equal options,27
+  forEvery href in links
+    link = make URL href
+    continue unless link.origin is base
+    if seen.has(link.pathname)
+      if link.hash
+        assert.ok seen.get(link.pathname).includes(link.hash.slice(1)),href
+    otherwise
+      assert.ok (waitForIt fetch(href)).ok,href
+  forEvery item in JSON.parse(readFileSync('dist/search.json','utf8'))
+    [dest,id] = item[1].split '#'
+    assert.ok seen.has(dest) and (not id or seen.get(dest).includes(id)),item[1]
+  forEvery bad in ['/.env','/package.json','/docs/install.md','/.well-known/stellar.toml','/examples/spud/.penny/']
+    assert.equal (waitForIt fetch(base + bad)).status,404
+  waitForIt page.goto base + '/examples/'
+  forEvery item in JSON.parse(readFileSync('../examples/series.json','utf8'))
+    waitForIt page.click '.picker button[aria-label="' + item.code + '"]'
+    assert.equal (waitForIt page.locator('.balances:visible').getAttribute('id')),'out-' + item.folder
+    numbers = waitForIt page.locator('.balances:visible .equation strong').allTextContents()
+    assert.equal Number(numbers[0]),Number(numbers[1]) + Number(numbers[2])
+    assert.equal numbers[2],'1'
+  waitForIt page.goto base
+  waitForIt page.locator('.command').click()
+  assert.equal (waitForIt page.evaluate (-> navigator.clipboard.readText())),'npm i @codecomeup/penny@beta'
+  waitForIt page.keyboard.press '/'
+  waitForIt page.fill '#query','PLATE'
+  waitForIt page.waitForSelector '#hits a'
+  waitForIt page.keyboard.press 'Enter'
+  waitForIt page.waitForURL base + '/examples/plate/'
+  waitForIt page.setViewportSize {width:390,height:850}
+  waitForIt page.goto base
+  waitForIt page.click '#menu'
+  waitForIt page.click '#nav a:first-child'
+  waitForIt page.click '#contents'
+  waitForIt page.click '#topics a[href="/docs/wallets/"]'
+  waitForIt page.locator('.shot a').first().click()
+  waitForIt page.waitForSelector '#zoom[open]'
+  waitForIt page.keyboard.press 'Escape'
+  waitForIt page.locator('.snippet button').first().click()
+  assert.ok (waitForIt page.evaluate (-> navigator.clipboard.readText())).includes('wallets')
+  assert.deepEqual errors,[]
+  console.log figures,'screenshots ·',options,'choices · menus, search, clipboard, deep links and exports OK'
+regardless
+  waitForIt browser.close()
+  host.close()

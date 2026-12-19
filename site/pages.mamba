@@ -1,0 +1,198 @@
+# Shared Kofu components for the documentation, gallery and homepage.
+# The renderer fills named slots with trusted diagrams and guide markup
+# after Kofu has escaped the ordinary text and links.
+grab {Komponent} from '@codecomeup/kofu'
+grab {render} from '@codecomeup/kofu/core/render'
+grab {main,section,h1,h2,div,span,a,img,button,nav,header,footer,p,strong,code,aside} from '@codecomeup/kofu/view'
+grab {chapters,groups} from './chapters.mamba'
+grab {lab} from './lab.mamba'
+grab {orbitArt} from './orbits.mamba'
+
+github = 'https://github.com/arthurbernierjr/penny'
+paths = {
+  SPUD:'Can the issuer make potato 105?'
+  LOCAL:'How do you know a website belongs to the issuer?'
+  TABS:'Give away one tab. How many stay in the browser?'
+  SEMI:'Can a payment succeed if its lock fails?'
+  SYNC:'Who pays for 270 minutes of meetings?'
+  AUNTIE:'Who can issue a second dozen?'
+  CORD:'Why does CORD need an extra operation?'
+  RTFM:'Where does the treasury agree to accept a token?'
+  FRIDAY:'The connection dropped at five. Do you send it again?'
+  PLATE:'Who owns the only plate after the transfer?'
+}
+route = (key) -> '/docs/' + key + '/'
+brand = ->
+  a '.brand',{href:'/', 'aria-label':'Penny home'}, ->
+    img {src:'/mark.svg',width:39,height:39,alt:''}
+    span 'Penny'
+
+# The header offers the same destinations through a collapsible mobile menu.
+topbar = (active) ->
+  header '.top', ->
+    div '.container.bar', ->
+      brand()
+      nav '#nav',{'aria-label':'Main'}, ->
+        forEvery [key,title,link] in [['docs','Documentation',route('install')],['examples','Examples','/examples/'],['sdk','SDK reference',route('sdk')]]
+          a {href:link,'aria-current':(if key is active then 'page' otherwise 'false')},title
+      div '.tools', ->
+        button '#find',{'aria-label':'Search documentation','aria-haspopup':'dialog'}, ->
+          span 'ICONsearch'
+          span '.searchword','Search docs'
+          span '.key','/'
+        a '.github',{href:github,'aria-label':'Penny on GitHub'},'ICONgithub'
+        button '#menu',{'aria-label':'Toggle navigation','aria-controls':'nav','aria-expanded':'false'},'ICONmenu'
+
+# Each card is one link. On the gallery the receipt has a separate action.
+cards = (list,full) ->
+  div '.cards', ->
+    forEvery row in list
+      {folder,coin,episode} = row
+      base = '/examples/' + folder + '/'
+      num = String(episode).padStart(3,'0')
+      div '.card', ->
+        a '.story',{href:base}, ->
+          div '.poster.' + folder, ->
+            span '.serial','№ ' + num
+            img {src:base + 'penny/coin.png',alt:'',width:210,height:210}
+            span '.open','ICONdiagonal'
+          div '.cardtext', ->
+            strong coin.name
+            p paths[coin.code] if full
+        if full
+          div '.details', ->
+            code coin.issue + ' ' + coin.code
+            a {href:base + 'receipt/'},'Receipt →'
+
+# Start with a local CLI exercise. The npm command installs into this app.
+home = (rows) ->
+  main '#main', ->
+    section '.hero', ->
+      div '.container.heroGrid', ->
+        div '.intro', ->
+          a '.over',{href:'https://www.npmjs.com/package/@codecomeup/penny'}, ->
+            span '.version','v0.1.0-beta.1'
+            span 'Stellar developer toolkit'
+          h1 ->
+            span 'Build tokens'
+            span ->
+              span 'on '
+              span '.gold','Stellar.'
+          p 'Penny is a MambaScript toolkit for creating Stellar assets. Preview every payment, check the fees and rehearse a launch before you sign.'
+          div '.actions', ->
+            a '.primary',{href:route('install')},'Get started  ICONarrow'
+            button '.command',{'data-copy':'npm i @codecomeup/penny@beta','aria-label':'Copy npm install command'}, ->
+              span '.prompt','$'
+              code 'npm i @codecomeup/penny@beta'
+              span '.copysign','ICONcopy'
+        div '.art','ORBITART'
+    section '.container.showcase', ->
+      div '.sectionTop', ->
+        div ->
+          p '.eyebrow','Hands-on examples'
+          h2 'Meet the coins'
+        a '.textlink',{href:'/examples/'},'View all 10  ICONarrow'
+      cards rows.slice(0,5),no
+    section '.container.learn', ->
+      p '.eyebrow','Field guides'
+      h2 'From a draft to a receipt'
+      div '.guides', ->
+        forEvery [id,icon,title,lead] in [['drafts','file','Write your first draft','Give a token a name, choose a quantity and see what changes its payment hash.'],['wallets','wallet','Read the costs','Compare two wallets to see why a trustline changes what the cafe needs to keep.'],['recovery','search','Recover a payment','Practice a lost connection and learn which record to check before doing anything else.']]
+          a {href:route(id)}, ->
+            span 'ICON' + icon
+            strong title + '  →'
+            p lead
+
+gallery = (rows) ->
+  main '#main.container.gallery', ->
+    p '.eyebrow','104 Stupid Coins  /  001–010'
+    h1 'Coin examples'
+    p '.lead','Pick a story, make a prediction, then check its receipt. These ten practice drafts use fictional balances. No wallet required.'
+    cards rows,yes
+    lab rows
+    a '.primary',{href:route('series')},'Compare the drafts  ICONarrow'
+
+# Every chapter is reachable with a plain link. The current topic is
+# marked on both the condensed contents menu and the desktop sidebar.
+sidebar = (key) ->
+  aside '.rail', ->
+    button '#contents',{'aria-expanded':'false','aria-controls':'topics'},'All guides   ICONdown'
+    nav '#topics',{'aria-label':'Chapters'}, ->
+      forEvery [label,items] in groups
+        section ->
+          strong label
+          forEvery topic in items
+            a {href:route(topic),'aria-current':(if topic is key then 'page' otherwise 'false')},chapters[topic][0]
+
+# Supporting illustrations use recognisable actions and the actual coin
+# images. A comparison has three peers, while a flow has arrow connectors.
+diagram = (key,chapter) ->
+  style = if key in ['operations','series','qualification'] then '.parallel' otherwise '.flow'
+  div '.diagram' + style, ->
+    div '.diagramTitle', ->
+      img {src:'/mark.svg',alt:'',width:25,height:25}
+      strong chapter[2]
+    div '.nodes', ->
+      forEvery [icon,title,note] in chapter.slice(3,6)
+        div '.node', ->
+          div '.emblem', ->
+            if icon in ['spud','cord','auntie']
+              img {src:'/examples/' + icon + '/penny/coin.png',alt:'',width:60,height:60}
+            otherwise
+              span 'ICON' + icon
+          strong title
+          span note
+    p chapter[6]
+
+article = (key,toc,rows) ->
+  entry = chapters[key]
+  ids = groups.flatMap (pair) -> pair[1]
+  pos = ids.indexOf key
+  main '#main.container.docGrid', ->
+    sidebar key
+    div '.article', ->
+      p '.eyebrow',groups.find((pair) -> pair[1].includes(key))[0]
+      h1 entry[1]
+      span 'LEADSLOT'
+      diagram key,entry
+      lab rows if key is 'release'
+      div '.prose','BODYSLOT'
+      nav '.pager',{'aria-label':'More guides'}, ->
+        if pos
+          a {href:route(ids[pos - 1])},'← ' + chapters[ids[pos - 1]][0]
+        if pos < ids.length - 1
+          a {href:route(ids[pos + 1])},chapters[ids[pos + 1]][0] + ' →'
+    aside '.outline', ->
+      strong 'On this page'
+      forEvery [id,title] in toc
+        a {href:'#' + id},title
+      a '.back',{href:'#main'},'Back to top ↑'
+
+blueprint Handbook inheritsFrom Komponent
+  present: ->
+    {key,rows,toc} = @props
+    current = if key in ['home','examples','sdk'] then key otherwise 'docs'
+    div '.site', ->
+      a '.skip',{href:'#main'},'Skip to content'
+      topbar current
+      if key is 'home'
+        home rows
+      otherwise if key is 'examples'
+        gallery rows
+      otherwise
+        article key,toc,rows
+      footer ->
+        div '.container.bottom', ->
+          brand()
+          a {href:'https://codecomeup.com'},'Code Come Up by Big Poppa Code ↗'
+          a {href:'https://mambascript.org'},'MambaScript'
+          a {href:'https://kofu.codecomeup.com'},'Kofu'
+          a {href:github},'GitHub ↗'
+
+# Only static identifiers from this module select vector symbols.
+frame = (key,rows,toc) ->
+  html = render Handbook,{key,rows,toc}
+  html = html.replace('ORBITART',-> orbitArt()) if key is 'home'
+  html.replace /ICON([a-z]+)/g,(all,id) -> '<svg class="symbol" aria-hidden="true"><use href="/icons.svg#' + id + '"/></svg>'
+
+share {frame,route,paths,github}

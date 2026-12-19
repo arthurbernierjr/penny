@@ -1,6 +1,6 @@
 # The first public issue
 
-**For a separately approved release.** SPUD is reserved for filming day. For development, use the [offline walkthrough](first-run.md). The existing testnet potato has a public website. That website and the two testnet payments give no permission to issue anything with real funds. The commands below describe the launch tooling. No mainnet deployment has been verified.
+**Real funds and irreversible changes are possible.** The SPUD example has no public launch approval. For development, use the [offline walkthrough](first-run.md). The existing testnet potato has a public website. That website and the two testnet payments give no permission to issue anything with real funds. The commands below describe the launch tooling. No mainnet deployment has been verified.
 
 ## Start with the question that matters
 

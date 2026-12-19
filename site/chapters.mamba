@@ -1,0 +1,160 @@
+# Each field guide begins with a specific question. The three diagram
+# nodes trace a change and the caption explains how to interpret it.
+# The numbered placements refer to real H2 sections in the source guide.
+groups = [
+  ['Start here',['install','first-run','drafts']]
+  ['Build a coin',['wallets','site','release','recovery','rehearsal']]
+  ['Work with a series',['series','season']]
+  ['Release checklist',['qualification','mainnet','launch']]
+  ['Reference',['operations','sdk','architecture']]
+]
+
+# Each illustration has a plain-text reading order even without CSS.
+chapters = {
+  install:[
+    'Installation','Your first five minutes with Penny'
+    'Where does a token begin?'
+    ['file','penny.mamba','Describe 104 SPUD']
+    ['terminal','penny review','Decode the payment']
+    ['receipt','104 SPUD','Unsigned · expired']
+    'A draft is a plan. You can inspect the amount, destination and issuer before a wallet enters the picture.'
+    [[1,'review','Look for OFFLINE, UNSIGNED and EXPIRED. The payment has no usable signing window.'],[3,'hold','A hold is the expected result for a draft with an example domain.']]
+  ]
+  'first-run':[
+    'SPUD walkthrough','Follow the first 104 potatoes'
+    'If the cafe gives one away, what changes?'
+    ['spud','104 SPUD','First payment']
+    ['wallet','103 SPUD','Left in the cafe']
+    ['person','1 SPUD','Held by a guest']
+    'The last two balances add up to the first payment. The gift moves one potato from one wallet to another.'
+    [[2,'ready','The prepared wallet already has a trustline. There is no new reserve to add.'],[4,'practice','Choose a response and decide whether to check the ledger or repair the website.']]
+  ]
+  drafts:[
+    'Write a draft','Write your first penny.mamba'
+    'Which edit changes the transaction?'
+    ['file','104 SPUD','Original draft']
+    ['edit','24 SPUD','Edit the issue']
+    ['hash','New hash','Amount changed']
+    'Try a second edit. Renaming the potato changes its public description while leaving the example payment hash alone.'
+    [[2,'review','The first recipient is a label in the brief. Check the actual account separately before any signature.']]
+  ]
+  wallets:[
+    'Wallets and costs','Who pays for a trustline?'
+    'Why does the wallet need half an XLM?'
+    ['wallet','1 XLM','Already reserved']
+    ['link','+ 0.5 XLM','One new trustline']
+    ['lock','1.5 XLM','Reserved in total']
+    'These are fictional balances. Opening the line raises the minimum balance. The transaction fee is a separate expense.'
+    [[1,'cost','Before the line exists, the distributor must set aside another 0.5 XLM.'],[4,'ready','Compare the two quotes. The prepared distributor already carries the reserve.']]
+  ]
+  site:[
+    'Coin websites','Give a coin a home'
+    'Can a visitor check the issuer?'
+    ['globe','Coin site','Find stellar.toml']
+    ['file','SPUD + issuer','Read both fields']
+    ['wallet','Home domain','Check the way back']
+    'Read the issuer on the website, then look up the domain on the issuer account. A matching ticker alone cannot identify a Stellar asset.'
+    [[1,'sunny','The Sunny design puts the story next to the asset details.'],[2,'ink','Ink uses the same SPUD artwork and metadata in a different layout.'],[6,'cord','The cable choice on CORD uses native controls. A selection stays in the browser.']]
+  ]
+  release:[
+    'Preview consequences','Could somebody make potato 105?'
+    'What happens in the limited-edition issue?'
+    ['spud','Payment','104 SPUD to cafe']
+    ['lock','Issuer lock','Same transaction']
+    ['receipt','One outcome','Both or neither']
+    'A payment shows the size of a batch. Check every remaining signing and administrative power before drawing a conclusion about future supply.'
+    [[1,'receipt','The opening estimate covers four operations. A later gift has its own payer and fee.'],[2,'breakdown','Use the fee links to inspect the operations before making a decision.']]
+  ]
+  recovery:[
+    'Signing and recovery','Sign once and recover safely'
+    'What if the terminal goes blank?'
+    ['hash','Original hash','Open the journal']
+    ['search','Look it up','Check the outcome']
+    ['pause','No answer','Keep the hold']
+    'The journal remembers which payment to look up. A lost reply can occur after a successful payment.'
+    [[1,'recovery','A missing result leaves the original request on hold.'],[4,'gift','The guest receives one potato in a separate payment. The opening stays untouched.']]
+  ]
+  rehearsal:[
+    'Testnet case study','Where did the 104 potatoes go?'
+    'Read the two payments in order'
+    ['spud','Issue 104','Issuer to cafe']
+    ['person','Give 1','Cafe to guest']
+    ['receipt','103 + 1','Still 104 in total']
+    'This is the recorded SPUD testnet exercise. A network reset can remove old records. The simulated example pages use fictional accounts.'
+    [[2,'gift','In the offline replay, find the later payment and compare the two holder balances.']]
+  ]
+  series:[
+    'Ten example coins','One recipe, ten different jokes'
+    'Does the amount tell you the policy?'
+    ['auntie','12 AUNTIE','Issuer stays open']
+    ['cord','12 CORD','Lock requested']
+    ['receipt','One extra step','Check the lock']
+    'The same quantity can come with different powers. Compare the issue operations in these two receipts.'
+    [[1,'gallery','Choose any medallion to open its story. Follow the receipt to see who pays.'],[2,'plate','The Last Plate opens a new question about ownership, even for a batch of one.']]
+  ]
+  season:[
+    'Archives and replay','Keep a receipt that survives the website'
+    'What can you rebuild without a server?'
+    ['archive','Archive','Keep the opening']
+    ['hash','Trusted pin','Compare separately']
+    ['globe','Rebuilt site','Check the files']
+    'A replay can reconstruct the original story. Only a fresh network read can tell you what an account holds today.'
+    [[1,'series','Ten local drafts occupy ten slots. Only verified openings count as archived issues.']]
+  ]
+  qualification:[
+    'Review a project','Is SPUD ready for a public issue?'
+    'What still needs a human decision?'
+    ['file','The brief','Story and rights']
+    ['wallet','The treasury','Who controls it?']
+    ['pause','Hold','Resolve open items']
+    'The technical checks cannot grant permission to publish someone else’s art or decide who should hold a treasury.'
+    [[1,'hold','The CLI lists decisions left open by the SPUD draft.'],[2,'qualify','Read the proposal with the domain, quantity and issuer policy together.']]
+  ]
+  mainnet:[
+    'Public network','A public issue involves real funds'
+    'What happens when only the website fails?'
+    ['receipt','Issue proved','Keep the hash']
+    ['globe','Site offline','Repair the files']
+    ['search','Recheck','Use recover-public']
+    'This is an operator reference. Stay in the offline exercises while learning. A second issue cannot repair a website.'
+    [[1,'practice','This simulation lets you practice the distinction without a wallet.']]
+  ]
+  launch:[
+    'Release criteria','What counts as a launch?'
+    'A draft, a rehearsal and a public release'
+    ['edit','Draft','Proposed payment']
+    ['terminal','Rehearsal','Practice the steps']
+    ['search','Public proof','Ledger and site']
+    'A testnet transaction can teach the workflow. It does not count as a public asset in the series.'
+    [[1,'qualify','The public review keeps the treasury and domain decisions visible.']]
+  ]
+  operations:[
+    'CLI commands','Which command should I run?'
+    'Find the right recovery command'
+    ['wallet','Testnet issue','recover']
+    ['person','Testnet gift','recover-gift']
+    ['globe','Public issue','recover-public']
+    'These are three separate lookups. Choose the one that belongs to the interrupted action and use the original project folder.'
+    [[1,'help','The installed CLI prints available commands and flags with --help.'],[3,'recovery','Check the original hash before deciding what needs attention.']]
+  ]
+  sdk:[
+    'SDK reference','Use Penny from MambaScript'
+    'How does the SDK check a payment?'
+    ['file','Expected plan','Accounts and amount']
+    ['braces','Encoded XDR','Read the operations']
+    ['hash','Compare','Check every field']
+    'XDR is the binary format Stellar uses for the transaction. Penny reconstructs the intended payment and compares it with the decoded envelope.'
+    [[1,'cost','The same cost calculation powers the wallet report and the CLI.'],[3,'breakdown','Each receipt step exposes the fee, payer and transaction it represents.']]
+  ]
+  architecture:[
+    'How Penny works','How Penny decides what it can claim'
+    'Follow a request across a restart'
+    ['hash','Reserve','Save the hash']
+    ['wallet','Wallet','External signature']
+    ['search','Recover','Read the same hash']
+    'A journal on one machine cannot coordinate separate launch copies. Keep one trusted project folder throughout recovery.'
+    [[2,'recovery','The practice panel shows what the recovery code does with missing evidence.']]
+  ]
+}
+
+share {groups,chapters}

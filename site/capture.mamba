@@ -1,0 +1,59 @@
+# Recreate guide screenshots with an isolated local Kofu host. Capture
+# shipped CLI output as preformatted text, with no user shell or secrets.
+grab {server} from './serve.mamba'
+grab {chromium} from 'playwright'
+grab {once} from 'node:events'
+grab {spawnSync} from 'node:child_process'
+grab {join} from 'node:path'
+grab assert from 'node:assert/strict'
+
+host = server()
+host.listen 0,'127.0.0.1'
+waitForIt once(host,'listening')
+base = 'http://127.0.0.1:' + host.address().port
+browser = waitForIt chromium.launch()
+attempt
+  page = waitForIt browser.newPage {viewport:{width:1180,height:690},reducedMotion:'reduce'}
+  openPage = (url) ->
+    waitForIt page.goto base + url
+    waitForIt page.evaluate (-> document.fonts.ready)
+  # Capture the actual viewport as well as specific teaching moments.
+  forEvery [name,url,selector] in [
+    ['sunny','spud','']
+    ['ink','spud/ink','']
+    ['receipt','spud/receipt','']
+    ['recovery','spud/receipt','#recovery']
+    ['breakdown','spud/receipt','.spread']
+    ['gift','spud/receipt','.step >> nth=3']
+    ['practice','spud/practice','#recovery']
+    ['qualify','spud/practice','']
+    ['cord','cord','#story']
+    ['plate','plate','']
+    ['gallery','','']
+  ]
+    loc = if url then '/examples/' + url + '/' otherwise '/examples/'
+    waitForIt openPage loc
+    image = if selector then page.locator(selector).first() otherwise page
+    waitForIt image.screenshot {path:'media/' + name + '.png',animations:'disabled'}
+  # These six commands read only local, checked-in examples. The hold
+  # exit status is intentional. A failed capture must halt the build.
+  forEvery [name,args] in [
+    ['review',['review','examples/spud']]
+    ['cost',['wallets','examples/spud','--sample']]
+    ['ready',['wallets','examples/spud','--prepared']]
+    ['series',['series','examples']]
+    ['hold',['qualify','examples/spud']]
+    ['help',['--help']]
+  ]
+    result = spawnSync join(__dirname,'node_modules/.bin/penny'),args,{encoding:'utf8',cwd:join(__dirname,'..')}
+    assert.equal result.status,(if name is 'hold' then 3 otherwise 0),result.stderr
+    waitForIt page.setViewportSize {width:940,height:850}
+    waitForIt page.setContent '<style>body{margin:0;color:#f2ede1;background:#080a0f;font:17px/1.58 monospace}main{padding:26px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:10px 0 0}b{color:#ffd066}</style><main><b></b><pre></pre></main>'
+    fill = (args) ->
+      document.querySelector('b').textContent = args[0]
+      document.querySelector('pre').textContent = args[1]
+    waitForIt page.evaluate fill,['$ penny ' + args.join(' '),result.stdout.trimEnd()]
+    waitForIt page.locator('main').screenshot {path:'media/' + name + '.png'}
+regardless
+  waitForIt browser.close()
+  host.close()

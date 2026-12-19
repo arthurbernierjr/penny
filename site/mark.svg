@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60">
+<circle cx="30" cy="30" r="27" fill="#ffcb54"/><circle cx="30" cy="30" r="23.4" fill="none" stroke="#251900" stroke-width="1.5"/>
+<path fill="#1b150b" fill-rule="evenodd" d="M21 15H32Q44 15 44 25T32 36H28V45H21ZM28 21V30H32Q37 30 37 25T32 21Z"/>
+<path d="M11 40L49 20" stroke="#ffcb54" stroke-width="6"/><path d="M11 40L49 20" stroke="#1b150b" stroke-width="3.2"/>
+</svg>

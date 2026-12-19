@@ -1,0 +1,141 @@
+# Assemble Kofu-rendered pages from the repository guides and validated
+# example collection. Nothing in the build opens a wallet or calls Stellar.
+grab fs from 'node:fs'
+grab path from 'node:path'
+grab {marked} from 'marked'
+grab {cs2js} from 'mambascript'
+grab {stellar,seriesReport,qualificationPage} from '@codecomeup/penny'
+grab {route,frame,paths,github} from './pages.mamba'
+grab {groups,chapters} from './chapters.mamba'
+
+root = path.resolve __dirname,'..'
+out = path.resolve __dirname,'dist'
+read = (name) -> fs.readFileSync path.join(__dirname,name),'utf8'
+write = (name,data) ->
+  dest = path.join out,name
+  fs.mkdirSync path.dirname(dest),{recursive:yes}
+  fs.writeFileSync dest,data
+escape = (text) -> text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+index = []
+pages = []
+collection = seriesReport path.join(root,'examples')
+rows = collection.rows
+unless collection.drafts is 10 and collection.held is 0 and rows.every((row) -> paths[row.code])
+  panic make Error 'Expected the ten reviewed draft pins. Check penny series examples.'
+fs.rmSync out,{recursive:yes,force:yes}
+forEvery asset in ['mark.svg','icons.svg','style.css']
+  write asset,read(asset)
+write 'client.js',cs2js(read('client.mamba'),{typeCheck:'error',bare:yes})
+forEvery image in fs.readdirSync('media')
+  if /^[a-z-]+[.]png$/.test image
+    write 'media/' + image,fs.readFileSync('media/' + image)
+
+# Scope the coin files to their example route. Even the sample TOML
+# belongs under the draft URL, never under the handbook domain root.
+client = stellar {network:'testnet'}
+demo = (row,mode,bundle) ->
+  base = '/examples/' + row.folder + '/'
+  dest = base + mode
+  html = bundle.files['index.html']
+  css = if mode then mode.slice(0,-1) + '.css' otherwise 'site.css'
+  html = html.replaceAll('"/penny/','"' + base + 'penny/').replaceAll('"/.well-known/','"' + base + '.well-known/').replace('penny/site.css','penny/' + css)
+  back = if mode then base otherwise '/examples/'
+  label = if mode then '← ' + row.code + ' story' otherwise '← All examples'
+  ahead = if mode is 'receipt/' then '/docs/release/' otherwise base + 'receipt/'
+  action = if mode is 'receipt/' then 'How to read this →' otherwise 'Open receipt →'
+  ribbon = '<div class="demo-return"><a href="' + back + '">' + label + '</a><span>Penny · Practice draft</span><a href="' + ahead + '">' + action + '</a></div>'
+  html = html.replace(/<body[^>]*>/,(tag) -> tag + ribbon)
+  write dest + 'index.html',html
+  styles = String(bundle.files['penny/site.css']).replaceAll('url(display.woff2)','url(/display.woff2)').replaceAll('url(body.woff2)','url(/body.woff2)')
+  write base + 'penny/' + css,styles + read('return.css')
+  unless mode
+    forEvery name in ['penny/coin.png','.well-known/stellar.toml']
+      write base + name,bundle.files[name]
+    if row.code is 'SPUD'
+      forEvery font in ['body.woff2','display.woff2','licenses.txt']
+        write font,bundle.files['penny/' + font]
+  pages.push dest
+
+forEvery row in rows
+  folder = path.join root,'examples',row.folder
+  demo row,'',client.site(folder,row.coin)
+  demo row,'receipt/',client.sampleReceipt(folder,row.coin)
+  if row.code is 'SPUD'
+    demo row,'ink/',client.site(folder,row.coin,undefined,'ink')
+    demo row,'practice/',qualificationPage(folder)
+
+# Leave source-only links on GitHub. Map the local classroom servers to
+# this site's matching static examples, including the recovery controls.
+destinations = {'4384':'/examples/spud/','4385':'/examples/spud/ink/','4386':'/examples/spud/receipt/','4387':'/examples/spud/practice/','4390':'/examples/'}
+guideHTML = (key,toc) ->
+  file = if key is 'launch' then 'criteria.md' otherwise '../docs/' + key + '.md'
+  source = read(file).replace(/^# .*\n/,'')
+  html = marked.parse source
+  html = html.replace /href="[.][.]\/([^"]+)"/g,(tag,file) -> 'href="' + github + '/blob/main/' + file + '"'
+  html = html.replace /href="([a-z-]+)[.]md(#[^"]+)?"/g,(tag,slug,frag) -> 'href="' + route(slug) + (frag or '') + '"'
+  html = html.replace /http:\/\/127[.]0[.]0[.]1:(\d+)\//g,(tag,port) -> destinations[port] or tag
+  html = html.replace /<table>[\s\S]*?<\/table>/g,(table) -> '<div class="scroll" tabindex="0">' + table + '</div>'
+  html = html.replace /<h2>(.*?)<\/h2>/g,(tag,title) ->
+    clean = title.replace(/<[^>]+>/g,'')
+    id = clean.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')
+    toc.push [id,clean]
+    '<h2 id="' + id + '">' + title + '</h2>'
+  forEvery [position,file,note] in chapters[key][7]
+    unless toc[position - 1]
+      panic make Error key + ' has no section ' + position
+    unless fs.existsSync('media/' + file + '.png')
+      continue if process.env.CAPTURE is 'yes'
+      panic make Error 'Missing reviewed screenshot ' + file
+    fig = '<figure class="shot"><a href="/media/' + file + '.png" aria-label="Enlarge screenshot"><img loading="lazy" src="/media/' + file + '.png" alt="' + escape(note) + '"></a><figcaption>' + escape(note) + '</figcaption></figure>'
+    if position < toc.length
+      next = '<h2 id="' + toc[position][0] + '">'
+      html = html.replace next,-> fig + next
+    otherwise
+      html += fig
+  html
+
+# Guide body HTML comes only from the trusted documentation in this repo.
+# Extract a short opening paragraph so the diagram stays close to the title.
+publish = (key,url,title,description) ->
+  toc = []
+  body = ''
+  lead = ''
+  if chapters[key]
+    body = guideHTML key,toc
+    opening = body.match /^<p>.*?<\/p>/
+    if opening and opening[0].length < 440
+      lead = '<div class="lead">' + opening[0] + '</div>'
+      body = body.slice opening[0].length
+    index.push [title,url,chapters[key][0] + ' ' + description]
+    forEvery [id,heading] in toc
+      index.push [heading,url + '#' + id,title]
+  markup = frame(key,rows,toc).replace('<span>LEADSLOT</span>',-> lead).replace('BODYSLOT',-> body)
+  pageTitle = if key is 'home' then title otherwise title + ' · Penny'
+  html = """
+  <!doctype html><html lang="en"><head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>#{escape pageTitle}</title><meta name="description" content="#{escape description}">
+  <link rel="canonical" href="https://penny.codecomeup.com#{url}">
+  <link rel="icon" href="/mark.svg"><link rel="preload" href="/body.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/style.css"><script defer src="/client.js"></script></head>
+  <body>#{markup}
+  <dialog id="lookup" aria-label="Search Penny"><div class="query"><input type="search" id="query" aria-label="Search Penny" placeholder="Search guides and coins…" autocomplete="off"><button id="dismiss">Esc</button></div><div id="hits"></div></dialog>
+  <dialog id="zoom" aria-label="Screenshot"><button id="close">Close ×</button><img alt=""></dialog>
+  <div id="status" role="status"></div></body></html>
+  """
+  write url + 'index.html',html
+  pages.push url
+
+publish 'home','/','Penny — Build tokens on Stellar','Create Stellar assets with MambaScript. Explore ten draft tokens, compare costs and practice recovery before signing.'
+publish 'examples','/examples/','Coin examples','Explore ten Kofu stories and their offline Stellar transaction receipts.'
+forEvery [group,items] in groups
+  forEvery key in items
+    publish key,route(key),chapters[key][1],chapters[key][6]
+forEvery row in rows
+  url = '/examples/' + row.folder + '/'
+  index.push [row.coin.name,url,row.code + ' · ' + paths[row.code]]
+  index.push [row.code + ' receipt',url + 'receipt/',row.coin.name]
+write 'search.json',JSON.stringify(index)
+links = pages.filter((link) -> not link.startsWith('/examples/') or link is '/examples/').map((link) -> '<url><loc>https://penny.codecomeup.com' + link + '</loc></url>')
+write 'sitemap.xml','<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + links.join('') + '</urlset>'
+console.log pages.length,'pages ·',rows.length,'Penny examples ·',index.length,'search entries'

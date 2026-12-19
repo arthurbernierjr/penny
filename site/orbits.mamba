@@ -1,0 +1,75 @@
+# Draw the Penny mark as a pressed coin. In the diagram its orbit passes
+# behind the upper face and in front of the foot of the P, like the slash
+# in the small header icon. Paths scale together on every display.
+# The static marks remain legible when motion is disabled.
+orbitArt = ->
+  ridges = []
+  forEvery angle in [0...180]
+    ridges.push "<path d='M0 -174v9' transform='rotate(#{angle * 2})'/>"
+  ticks = []
+  forEvery angle in [0...72]
+    scale = if angle % 6 is 0 then 11 otherwise 5
+    ticks.push "<path d='M0 -148v#{scale}' transform='rotate(#{angle * 5})'/>"
+  stars = []
+  forEvery [x,y,size] in [[128,118,14],[475,58,10],[557,318,18],[430,416,9],[88,302,6],[228,37,5],[538,171,5],[170,393,11],[70,195,3],[559,91,3],[369,20,3],[288,451,4],[478,378,4],[42,270,4]]
+    stars.push "<path class='flare' transform='translate(#{x},#{y}) scale(#{size/12})' d='M0 -13Q1 -1 11 0Q1 1 0 13Q-1 1 -11 0Q-1 -1 0 -13'/>"
+  # Repeat the side profile at small offsets to model a reeded rim.
+  edge = []
+  forEvery k in [18..1]
+    edge.push "<circle cy='#{k}' r='174' fill='url(#rim)'/>"
+  grooves = []
+  forEvery angle in [3..87]
+    x = 174 * Math.cos(angle * Math.PI / 90)
+    y = 174 * Math.sin(angle * Math.PI / 90)
+    grooves.push "<path d='M#{x} #{y}v17'/>"
+  """
+  <svg class="orbit" viewBox="0 0 640 480" fill="none" aria-hidden="true">
+   <defs>
+    <linearGradient id="face" x2=".74" y2=".95">
+     <stop stop-color="#ad620d"/><stop offset=".22" stop-color="#f5a82c"/><stop offset=".42" stop-color="#ffe294"/><stop offset=".6" stop-color="#ffcc57"/><stop offset=".9" stop-color="#c77612"/><stop offset="1" stop-color="#fff09c"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="1" y2="0">
+     <stop stop-color="#fff0a6"/><stop offset=".09" stop-color="#9b4905"/><stop offset=".22" stop-color="#dc8413"/><stop offset=".4" stop-color="#fff295"/><stop offset=".58" stop-color="#bb6308"/><stop offset=".72" stop-color="#713504"/><stop offset=".96" stop-color="#f1a11f"/><stop offset="1" stop-color="#ffdb5b"/>
+    </linearGradient>
+    <linearGradient id="letter" x1=".1" x2=".85" y2="1"><stop stop-color="#fff9b2"/><stop offset=".52" stop-color="#ffdc6c"/><stop offset="1" stop-color="#ffc344"/></linearGradient>
+    <radialGradient id="well"><stop stop-color="#fdbb32"/><stop offset=".87" stop-color="#e7930f"/><stop offset="1" stop-color="#bc6508"/></radialGradient>
+    <linearGradient id="trail"><stop stop-color="#cf8e28"/><stop offset=".25" stop-color="#fff5bd"/><stop offset=".62" stop-color="#fff7a8"/><stop offset="1" stop-color="#e1921c"/></linearGradient>
+    <filter id="dust"><feTurbulence type="fractalNoise" baseFrequency=".83" numOctaves="3" stitchTiles="stitch"/><feComposite operator="in" in2="SourceGraphic"/></filter>
+    <path id="letterP" fill-rule="evenodd" d="M-51 88V-92H14C97-92 97 27 16 27H-10V88ZM-10-55V-10H11C42-10 42-55 11-55Z"/>
+   </defs>
+   <g stroke="#e6ad42" stroke-width="1" transform="translate(328 236)">
+    <circle r="217" stroke-opacity=".28" stroke-dasharray="2 7"/>
+    <circle r="197" stroke-opacity=".19"/>
+    <ellipse rx="304" ry="117" transform="rotate(-31)" stroke-opacity=".38"/>
+    <ellipse rx="301" ry="88" transform="rotate(21)" stroke-opacity=".32" stroke-dasharray="5 6"/>
+    <ellipse rx="318" ry="65" transform="rotate(-21)" stroke-opacity=".25"/>
+    <g fill="#ffd970"><circle cx="-211" cy="52" r="4"/><circle cx="161" cy="-147" r="4"/><circle cx="-245" cy="-37" r="3"/><circle cx="125" cy="173" r="3"/></g>
+   </g>
+   <g fill="#ffdb75">#{stars.join('')}</g>
+   <g transform="translate(328 225) rotate(-16) scale(.96 .94)">
+    #{edge.join('')}
+    <g stroke="#713705" stroke-width="2.6" opacity=".82">#{grooves.join('')}</g>
+    <circle r="174" fill="url(#face)" stroke="#ffe795" stroke-width="2"/>
+    <g stroke="#9b5206" stroke-width="2.2" opacity=".58">#{ridges.join('')}</g>
+    <circle r="163" stroke="#fff0ab" stroke-width="2"/>
+    <circle r="158" stroke="#ae5b0b" stroke-width="2"/>
+    <circle r="155" stroke="#fff1a8" stroke-width="1.8"/>
+    <g stroke="#9c5103" stroke-width="2.2" opacity=".82">#{ticks.join('')}</g>
+    <circle r="132" fill="url(#well)" stroke="#fff4a2" stroke-width="3"/>
+    <circle r="126" stroke="#ad570a" stroke-width="2"/>
+    <circle r="121" stroke="#ffde73"/>
+    <use href="#letterP" transform="translate(2 7)" fill="#975009" stroke="#854505" stroke-width="4"/>
+    <use href="#letterP" fill="url(#letter)" stroke="#fff4a7" stroke-width="3"/>
+    <circle r="171" fill="#fff" filter="url(#dust)" opacity=".29" style="mix-blend-mode:overlay"/>
+    <path d="M-102 34L107-29" stroke="#ac6109" stroke-width="18"/>
+    <path d="M-102 31L107-32" stroke="#ffed94" stroke-width="11"/>
+   </g>
+   <g transform="translate(328 234) rotate(-25)">
+    <path d="M-146-47C-372-29 -336 33 -81 24S437 -39 143 -43" stroke="#6e400c" stroke-width="6" opacity=".55"/>
+    <path d="M-146-50C-372-32 -336 30 -81 21S437 -42 143 -46" stroke="url(#trail)" stroke-width="3"/>
+    <circle cx="-249" cy="12" r="6" fill="#fff0a3"/>
+   </g>
+  </svg>
+  """
+
+share {orbitArt}

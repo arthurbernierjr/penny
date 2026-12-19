@@ -7,10 +7,16 @@ The package exports two paths. `stellar({network:'testnet'})` builds a testnet c
 3. `src/plan.mamba` accepts a coin with exactly name, code and issue, plus a separate object with issuer, distributor and sequence. It builds a single payment with a fixed illustrative 100-stroop fee and a deliberately expired time bound. For this expired rehearsal alone, Penny builds the payment and envelope using the Stellar SDK’s typed XDR classes. The SDK serializes the envelope and hashes it for testnet. There is no cache of wallet state, payments or hashes. The display name lives outside the transaction. A transaction hash cannot authenticate it.
 4. Review reconstructs the expected envelope from your independent inputs, compares the network label, XDR and network-specific digest, then decodes the payment through the SDK. XDR is the binary format Stellar uses for transactions. Its base64 representation is safe to compare verbatim here because Penny accepts only its own canonical preview format. The network passphrase enters the hash separately.
 
-To inspect the envelope yourself in trusted MambaScript, take the draft from result.draft in the README and use the SDK directly.
+Try this from the root of a [built source checkout](first-run.md). Save the example as `read-spud.mamba` and run `npx mamba read-spud.mamba`. The first half makes a preview and the second reads it with the Stellar SDK.
 
 ```coffee
 grab {TransactionBuilder,Networks} from '@stellar/stellar-sdk/base'
+grab {readFileSync} from 'node:fs'
+grab {stellar,readProject} from './dist'
+
+coin = readProject readFileSync('examples/spud/penny.mamba','utf8')
+client = stellar {network:'testnet'}
+result = client.preview coin
 tx = TransactionBuilder.fromXDR result.draft.xdr,Networks.TESTNET
 console.log tx.operations[0].amount
 ```
